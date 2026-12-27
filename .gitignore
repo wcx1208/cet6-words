@@ -11,3 +11,6 @@ app/build/
 keystore.properties
 *.jks
 *.keystore
+.agents/
+.claude/
+app/src/main/assets/web/

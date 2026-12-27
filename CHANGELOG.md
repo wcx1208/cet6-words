@@ -4,24 +4,52 @@
 
 ---
 
+## [v3.8.2] - 2026-12-28（versionCode 31 · 深度审查精修、全词库例句同步与仓库瘦身版）
+
+### 前端、UI/UX 与存储安全精修（GPT-6.3 Astra 审查 + Helium 闭环）
+- **词性胶囊全覆盖**：修复 `renderMeaning()` 跳过单字母词性导致的 4719/6081 词缺失胶囊问题，补齐 `pron`/`interj`/`int`/`pl`/`abbr`，全库 **6081/6081** 词均呈现统一彩色词性胶囊。
+- **深浅双态 WCAG AA 对比度升级**：为 `html.dark` 新增 `.pos-v`/`.pos-n`/`.pos-adj`/`.pos-adv`/`.pos-default` 专属配色；加深浅色词性胶囊、标签与模糊档评分按钮渐变；清理重复 `.num` 规则并补充 `.detail-block` `overflow-wrap:anywhere`。
+- **移动端安全区与告警避让**：修复 `body.has-save-fail` 固定告警条对顶部栏、吐司与词表底部的遮挡，优化 `390×844` 及 `360px` 小屏留白与间距；弹窗范围文案统一为 `1-500`。
+- **边界容错与语音包体验**：修复 `sanitizeState()` 首项为非对象时漏存 `rawSnapshot` 的边界；`pickWall()` 补齐 `localStorage.getItem("wall_img")` 异常捕获；`packPollStart()` 与 `packstate` 监听补充 `done && ready===false` 刷新分支；非原生 Web 端隐藏空 `#pack-bar` 进度轨；`SENT_PACK_URL` 升级至 `v3.8.2`。
+- **前序审查收尾**：巩固原子导入事务与 `wall_img` 失败回滚、`relearnSet` 会话持久化、跨模式撤销 `prevWord`、`dstat` 翻译统计导入导出与 18 条内嵌文案校订。
+
+### Android 原生容器与构建升级
+- **版本升级**：`app/build.gradle.kts` 升级至 `versionCode = 31` / `versionName = "3.8.2"`，与 `MainActivity.kt` 的 `PACK_VERSION = "v3.8.2"` 严格对齐。
+- **音频焦点与生命周期加固**：`focusListener` 完整处理 `AUDIOFOCUS_LOSS` / `TRANSIENT` / `CAN_DUCK`（切主线程暂停并在永久失焦时释放焦点）；`MediaPlayer` 出错回调补充 `failed.reset()`；`onDestroy()` 清理 `fileCallback` 并安全卸载 WebView 防内存泄漏；`onBackPressed()` 补齐 API 34 说明与 `isDestroyed || isFinishing` 护栏。
+- **迁移与离线包校验防重**：`buildMigrationScript()` 仅在实际迁移成功且未销毁时重载，消除旧版冷启动双载闪烁；`cacheSentenceAsync` 在 `rename` 提交前二次复核 `onlineAudioEnabled` 且仅在新增文件时递增计数；`writePackReady()` 校验落盘返回值；解压循环响应线程中断、拒绝空名/`.` 开头条目并用 `HashSet` 去重防止虚增进度；`packStatus()` 百分比 `coerceIn(0, 100)`。
+- **干净克隆自动同步**：`syncWebDocs` 新增 `includeEmptyDirs = false` 与 `doFirst { destinationDir.mkdirs() }`，确保移除 `assets/web/` 跟踪后直接构建仍可自动创建目录并完整同步 `docs/index.html` 与 `docs/data.js`。
+
+### 6081 词库终极精修与全覆盖例句离线语音包
+- **词库深查与规范化**：落实剩余全部 70 条 P2 `ex` 建议（去多余空格与 5 条例句/译文润色）；修复 116 词内容与排版细节（`en` 过时/偏义修正、`exm` 中文 `--` 统一为 `——`、全角标点与度号规范化、`royal`/`possession`/`request`/`filter` 等误译或残缺修复）；批量将 1194 词音标中的西里尔同形字 `ә`/`є` 规范化为标准 IPA `ə`/`ɛ`。合计修改 **1282 个唯一词**（`data.js` 3,228,138 字节，LF SHA256 `F387C6A2DADFEA4E6BDF2B6CD80693E31906265C15C046860C36D1AB2A148173`）。
+- **硬红线全绿验证**：`w` 键顺序、`buildClozeRegex`、`ensureQuizOpts` 均为 **6081/6081**；`cf` 引用 23792 条零断链/零自引/零重复；特殊 Unicode 空格命中为 **0**。
+- **6081/6081 例句语音包重建**：补录全部 55 条新变键例句（上一轮 30 句 + 本轮 25 句）百度 TTS MP3 零失败，逐个校验有效帧头（`ID3` 或 `0xFF 0xE0`）且体积 `>= 3500` 字节；无压缩（`ZIP_STORED`）打包 `sentence-voice-pack.zip` 共 **6081 条零多余零缺失**，体积 **73,203,082 字节**（`69.8 MB`），SHA256 `5CF24EA656C78034AEFE3936A5BA2415BEF7E97FB6C9196BD88792CC8D07AAD8`。
+
+### 仓库瘦身与安全治理（释放约 8.58 MB 跟踪体积）
+- **移除冗余与过时文件**：删除零引用的 `docs/wallpaper_default.png`（5.12 MB，原仅供旧版 Compose 主题使用）、过期 `docs/metadata.json`（仍记载 6194 词）、已冻结的 `legacy-compose/`（5 文件，历史保留于 Git 提交记录）、过时草稿 `DESIGN.md`。
+- **美音 MP3 精确 1:1 对齐**：清除 `app/src/main/assets/audio/us/` 中 9 个历史删词遗留孤儿 MP3（`attent`/`despatch`/`equipe`/`gramme`/`misled`/`protend`/`seminate`/`shrank`/`vitamine`，66,764 字节），剩余精确 **6081 个 MP3** 与 6081 词 100% 一一对应。
+- **消除重复产物与本机路径外泄**：将重复的构建期生成目录 `app/src/main/assets/web/` 与含本机绝对路径的 `.agents/`、`.claude/` 移出 Git 跟踪并加入 `.gitignore`（保留本地工作区符号链接与构建同步不受影响）。
+- **测试套件强化**：`test/fsrs.test.mjs` 扩充至 **14/14** 全部通过。
+
+---
+
 ## [v3.8.1] - 2026-11-23（versionCode 30 · 深度代码与词库审查精修版）
 
 ### 核心修复（P0 / P1）
-- **FSRS-6「模糊（Hard）」间隔自锁修复**：将 `hardIv` 上限计算中的 `Math.round((s.iv || 1) * 1.25)` 修正为向上取整并设置合理下限，彻底解决 `iv === 1` 时连续选「模糊」导致复习间隔永久卡死在 1 天、难度 D 被单向推高至上限的记忆调度缺陷。
-- **自定义相册壁纸持久化闭环**：统一由 `localStorage.wall_img` 判定自定义壁纸状态，清理 `pickWall()` 失败回退分支向 `CFG.wallImg` 写回大图 Base64 的遗留问题，确保选图、浅色遮罩与重启恢复稳定生效。
+- **FSRS-6「模糊（Hard）」间隔自锁修复**：将 `hardIv` 上限计算中的 `Math.round((s.iv || 1) * 1.25)` 修正为 `Math.max(2, Math.min(Math.max(1, rawIv), Math.ceil((s.iv || 1) * 1.25)))`，彻底解决 `iv === 1` 时连续选「模糊」导致复习间隔永久卡死在 1 天、难度 D 被单向推高至上限的记忆调度缺陷；同时保障 Easy 间隔严格高于同态 Good（封顶 180 天）。
+- **自定义相册壁纸持久化闭环**：统一由 `localStorage.wall_img` 判定自定义壁纸状态，清理 `pickWall()` 失败回退分支向 `CFG.wallImg` 写回大图 Base64 的遗留问题，迁移失败时保留原 `CFG.wallImg`，并在设置页提供「清除自定义壁纸」按钮。
 - **Gradle 双文件增量同步**：移除 `app/build.gradle.kts` 中 `syncWebDocs` 任务仅比对 `index.html` 修改时间的脆弱 `onlyIf` 护栏，交由 Gradle `Copy` 任务原生比对 `docs/index.html` 与 `docs/data.js` 内容快照，确保单独更新词库时 APK 构建必定同步。
 - **本地存储防丢与损坏抢救体系**：
-  - `safeLoad()` 解析异常时不再直接静默删库，先将原始损坏字符串自动转存至 `*_corrupt_<timestamp>` 备份键，并在偏好设置页提供「导出损坏缓存副本」抢救入口。
-  - 所有 `localStorage` 写入操作（`save` / `saveSrsOnly` / `saveHistOnly` / `saveCfgOnly`）均检查落盘返回值，配额溢出或写入失败时在顶部展示常驻红色告警条并提供一键导出备份按钮。
-- **安全原子导入与深度校验（`importP`）**：导入 JSON 前对全部词条的 `iv/s/d/due/r/wCnt` 数值合法性、`hist` 结构及 `cfg` 白名单键做深度校验；校验未通过前绝不污染内存状态 `S/H/CFG`；校验通过后弹出覆盖词数二次确认框，并在覆盖前自动将原进度备份至 `localStorage.backup_pre_import` 及剪贴板。
-- **Android 音频缓存请求顺序修复**：修复 `MainActivity.kt` 的 `cacheSentenceAsync()` 中在 `conn.responseCode` 之后调用 `setRequestProperty` 导致 `IllegalStateException: Already connected` 的问题。
+  - `safeLoad()` 解析异常时先将原始损坏字符串转存至 `*_corrupt_<timestamp>` 备份键，仅确认备份写入成功后才移除源键；若写入失败则保留源键与既有历史备份并暂停覆盖，防止二次丢数据。有效 JSON 中的坏数值类型（如字符串 `s:"30"`）也会留存副本并安全清洗，避免学习页 `toFixed` 崩溃。
+  - 所有 `localStorage` 写入操作（`save` / `saveSrsOnly` / `saveHistOnly` / `saveCfgOnly`）均检查落盘返回值，配额溢出或写入失败时在顶部以 `position:fixed` 常驻红色告警条并支持一键导出备份。
+- **安全原子导入与深度校验（`importP`）**：导入 JSON 前对全部词条的 `iv/s/d/due/r/wCnt` 数值合法性、`hist`、`dstat`（翻译统计）及 `cfg` 白名单键做深度校验；校验未通过前绝不污染内存状态；确认覆盖时先落盘校验 `backup_pre_import`，再写候选键，任一核心键写入失败即回滚全部磁盘键且不修改内存状态或清理会话。
+- **Android 离线缓存、例句包校验与开关同步修复**：修复 `MainActivity.kt` 的 `cacheSentenceAsync()` 中 `setRequestProperty` 时序；新增 `setOnlineAudio` 同步拦截已排队的后台联网缓存；例句语音包改为临时文件校验通过后原子替换，仅在完整解压校验通过并写入 `.pack_ready` 版本标记后才报告就绪（`ready:true`），`error` 状态进度条严格归零。
 
 ### 词库、题库与隐私透明（P2）
 - **发音隐私透明与纯离线开关**：在偏好设置页新增「联网兜底发音」开关与隐私/Android 系统备份（`allowBackup`）说明，支持一键切换为严格纯离线发音模式。
 - **内嵌题库与名言库全面清洗**：
   - 修复 `QUOTES` 中因早期破折号切分导致的 7 处断句错位（后半句误作署名）、拼写与语法瑕疵、缺失句号及重复条目，精炼为 177 条高品质英文励志与治学名言。
   - 精修 `TRANSLATION_DRILLS`（30 句六级高频翻译）、`WRITING_BANK`（5 大类 26 条写作句型及语法批注）与 `UPGRADE_WORDS`（15 组高分替换词与真题搭配示例）。
-- **6081 词库（`data.js`）深度审计与修复**：保持 6081 词与离线美音 100% 映射、例句挖空 `buildClozeRegex` 100% 匹配，补齐并修正英文释义 `en`、中文词性 `m`、真题例句 `ex`/`exm` 排版与截断问题、音标 `i` 及易混词 `cf` 关联（仅改写 278 条缺陷例句，其余 5803 条保持不变），并同步重制 6081/6081 全覆盖例句离线语音包（`v3.8.1/sentence-voice-pack.zip`，约 70MB）。
+- **6081 词库（`data.js`）深度审计与修复**：保持 6081 词与离线美音 100% 映射、例句挖空 `buildClozeRegex` 100% 匹配，补齐并修正英文释义 `en`、中文词性 `m`、例句 `ex`/`exm` 排版与截断问题、音标 `i` 及易混词 `cf` 关联；在基线已改写 278 句的基础上，本轮审查又精修 30 条缺陷/错配例句（与旧 278 句重叠 3 条；相对本地旧 `sentence-voice-pack.zip` 6078 键合计缺 305 键，相对散装 `work/audio_sents/` 仅缺本轮 30 句），离线整包须按最新词库重制并校验 `.pack_ready` 后方可全覆盖。
 - **新增自动化单元测试**：新增 `test/fsrs.test.mjs`，覆盖 FSRS-6 连续 Hard/Again/Good/Easy 曲线、间隔饱和、旧版迁移、`safeLoad` 损坏保留、`saveFailed` 告警与 `importP` 安全拦截。
 
 ---
@@ -89,4 +117,4 @@
 
 ## [v2.8 ~ v2.9] - 2026-11-08 ~ 2026-11-10
 
-- 初代完整形态（Jetpack Compose 原生版 + 独立 Web 预览版）：支持四阶难度分组、四种基础学习模式、FSRS 算法雏形、6 套内置渐变壁纸与相册选图（现已归档至 `legacy-compose/` 目录留作参考）。
+- 初代完整形态（Jetpack Compose 原生版 + 独立 Web 预览版）：支持四阶难度分组、四种基础学习模式、FSRS 算法雏形、6 套内置渐变壁纸与相册选图（曾归档至 `legacy-compose/` 目录，`v3.8.2` 起自工作树移除并永久保留于 Git 历史）。

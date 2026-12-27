@@ -6,8 +6,14 @@ import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const HTML_PATH = path.resolve(__dirname, "../../cet6-review/index.html");
-const DATA_PATH = path.resolve(__dirname, "../../cet6-review/data.js");
+const HTML_PATH = process.env.CET6_HTML_PATH
+  ? path.resolve(process.env.CET6_HTML_PATH)
+  : path.resolve(__dirname, "../docs/index.html");
+const DATA_PATH = process.env.CET6_DATA_PATH
+  ? path.resolve(process.env.CET6_DATA_PATH)
+  : (fs.existsSync(path.resolve(__dirname, "../docs/data.js"))
+      ? path.resolve(__dirname, "../docs/data.js")
+      : path.resolve(__dirname, "../../cet6-review/data.js"));
 
 const htmlRaw = fs.readFileSync(HTML_PATH, "utf8");
 const dataRaw = fs.existsSync(DATA_PATH) ? fs.readFileSync(DATA_PATH, "utf8") : "const WORDS=[];";
@@ -393,16 +399,8 @@ test("P1-6 安全原子导入 importP()：拦截畸形/越界/原型污染数据
     assert.equal(elements.get("modal-root").innerHTML, "");
   }
 
-  // Valid payload opens confirmation modal and does NOT mutate S yet
-  const validBackup = JSON.stringify({
-    srs: {
-      ability: { iv: 10, s: 10, d: 4.5, due: 1700500000000, r: 4, wCnt: 0, star: true, g: 2 },
-    },
-    hist: { "Tue Nov 11 2026": 25 },
-    cfg: { daily: 45, evilKey: "XSS", __proto__: { polluted: true } },
-    tier: "B",
-    mode: "quiz",
-  });
+  // Valid payload (with raw literal __proto__) opens confirmation modal and does NOT mutate S yet
+  const validBackup = '{"srs":{"ability":{"iv":10,"s":10,"d":4.5,"due":1700500000000,"r":4,"wCnt":0,"star":true,"g":2}},"hist":{"Tue Nov 11 2026":25},"cfg":{"daily":45,"evilKey":"XSS","__proto__":{"polluted":true}},"tier":"B","mode":"quiz","dstat":{"ok":5,"fuzzy":2,"bad":1}}';
   assert.equal(ctx.importP(validBackup), true);
   assert.match(elements.get("modal-root").innerHTML, /btn-confirm-import/);
   assert.match(elements.get("modal-root").innerHTML, /backup_pre_import/);
@@ -414,36 +412,164 @@ test("P1-6 安全原子导入 importP()：拦截畸形/越界/原型污染数据
   ctx.cancelImportP();
   assert.equal(ctx.S.abandon.iv, 4);
 
-  // Confirm backs up current progress and atomically replaces S/H/CFG (whitelist only)
+  // Confirm backs up current progress and atomically replaces S/H/CFG/dstat (whitelist only)
   assert.equal(ctx.importP(validBackup), true);
-  ctx.confirmImportP();
+  assert.equal(ctx.confirmImportP(), true);
   assert.equal(ctx.S.abandon, undefined);
   assert.equal(ctx.S.ability.iv, 10);
   assert.equal(ctx.H["Tue Nov 11 2026"], 25);
   assert.equal(ctx.CFG.daily, 45);
   assert.equal("evilKey" in ctx.CFG, false);
   assert.equal(({}).polluted, undefined);
+  assert.deepEqual(JSON.parse(store.get("dstat")), { ok: 5, fuzzy: 2, bad: 1 });
 
   const preBackup = JSON.parse(store.get("backup_pre_import"));
   assert.equal(preBackup.srs.abandon.iv, 4);
 });
 
-test("P2-7 联网兜底发音开关与 Android 满包重启 #pack-bar 状态", () => {
+test("P0 原子导入失败回滚：backup_pre_import / srs / hist / tier 任一写失败均保持原内存与磁盘（含 wall_img）一致", () => {
+  const validBackup = JSON.stringify({
+    srs: { ability: { iv: 10, s: 10, d: 4.5, due: 1700500000000, r: 4, wCnt: 0, star: true, g: 2 } },
+    hist: { "Tue Nov 11 2026": 25 },
+    cfg: { daily: 45, wall: "custom", wallImg: "data:image/jpeg;base64,NEWWALL" },
+    tier: "B",
+    mode: "quiz",
+  });
+  for (const failKey of ["backup_pre_import", "srs", "hist", "tier"]) {
+    const env = createFakeDom({
+      srs: JSON.stringify({ abandon: { iv: 4, e: 2.5, ease: 2.5, due: 1700000000000, r: 2, wCnt: 0, star: false, g: 2 } }),
+      hist: JSON.stringify({ "Mon Nov 10 2026": 12 }),
+      cfg: JSON.stringify({ daily: 20, wall: "custom" }),
+      wall_img: "data:image/jpeg;base64,OLDWALL",
+      tier: "C",
+    });
+    const { ctx, store, setThrowOnSetKeys } = env;
+    setThrowOnSetKeys([failKey]);
+    assert.equal(ctx.importP(validBackup), true);
+    assert.equal(ctx.confirmImportP(), false, `Should abort when ${failKey} fails`);
+    // Memory untouched
+    assert.equal(ctx.S.abandon.iv, 4);
+    assert.equal(ctx.S.ability, undefined);
+    assert.equal(ctx.H["Mon Nov 10 2026"], 12);
+    assert.equal(ctx.H["Tue Nov 11 2026"], undefined);
+    assert.equal(vm.runInContext("tier", ctx), "C");
+    // Disk rolled back cleanly (including wall_img untouched)
+    assert.equal(JSON.parse(store.get("srs")).abandon.iv, 4);
+    assert.equal(JSON.parse(store.get("hist"))["Mon Nov 10 2026"], 12);
+    assert.equal(store.get("tier"), "C");
+    assert.equal(store.get("wall_img"), "data:image/jpeg;base64,OLDWALL");
+  }
+});
+
+test("P0 safeLoad 写满保护源键不删旧副本 + 坏数值字符串不崩溃 + applyTheme 容错", () => {
+  const env = createFakeDom({
+    hist: "{corrupt-hist",
+    hist_corrupt_111: "{older-backup",
+    srs: JSON.stringify({ abandon: { iv: 30, s: "30", d: "3.5", r: 3, wCnt: 0, star: false, g: 2, due: 0 } }),
+  }, { throwOnSetKeys: ["hist_corrupt", "theme", "*"] });
+  const { ctx, store, elements } = env;
+  // Original corrupt source key and older backup MUST survive when storage is read-only/full
+  assert.equal(store.get("hist"), "{corrupt-hist");
+  assert.equal(store.get("hist_corrupt_111"), "{older-backup");
+  // saveHistOnly refuses to overwrite protected corrupt hist key
+  assert.equal(ctx.saveHistOnly(), false);
+  assert.equal(store.get("hist"), "{corrupt-hist");
+  // String s:"30" safely sanitized so study page does not throw toFixed is not a function
+  assert.equal(typeof ctx.S.abandon.s, "number");
+  assert.doesNotThrow(() => {
+    ctx.start(true);
+    elements.get("main").innerHTML;
+  });
+  // applyTheme safe when localStorage throws
+  assert.doesNotThrow(() => ctx.applyTheme("dark"));
+});
+
+test("P1 队列、跨模式撤销、mastered、Easy>Good、escH 双引号转义与 dstat 重置", () => {
+  const { ctx, elements, store } = createFakeDom({
+    srs: JSON.stringify({
+      abandon: { iv: 30, s: 30, d: 3, r: 3, wCnt: 0, star: true, g: 2, due: Date.now() + 30 * 86400000 },
+    }),
+    dstat: JSON.stringify({ ok: 4, fuzzy: 1, bad: 2 }),
+  });
+
+  // 1) Easy >= Good + 1 on learned card (Good->Good=15 vs Good->Easy must be >=16)
+  let sNew = ctx.next(null, 2, 1_700_000_000_000);
+  const t2 = 1_700_000_000_000 + sNew.iv * 86_400_000;
+  const g2 = ctx.next(sNew, 2, t2);
+  const e2 = ctx.next(sNew, 3, t2);
+  assert.ok(e2.iv > g2.iv, `Expected Easy (${e2.iv}) > Good (${g2.iv})`);
+
+  // 2) mastered() excludes card right after Again even if s >= 8
+  const afterAgain = ctx.next(ctx.S.abandon, 0, Date.now() + 3600_000);
+  assert.ok(afterAgain.s >= 8, "high stability stays >=8 after immediate lapse");
+  ctx.S.abandon = afterAgain;
+  assert.equal(vm.runInContext('mastered("abandon")', ctx), false);
+
+  // 3) session("review") must NOT pull killed 30-day starred word when dueN === 0
+  ctx.S.abandon = { iv: 30, s: 30, d: 3, r: 3, wCnt: 0, star: true, g: 2, due: Date.now() + 30 * 86400000 };
+  assert.equal(ctx.session("C", "review").length, 0);
+
+  // 4) Daily quota counts first-time learned words via H[today+"_new_"+tier]
+  ctx.CFG.daily = 1;
+  assert.equal(ctx.session("C", "learn").length, 1);
+  ctx.setMode("card");
+  ctx.startLearnOnly();
+  ctx.reveal();
+  ctx.grade(2);
+  assert.equal(ctx.session("C", "learn").length, 0);
+
+  // 5) Cross-mode undo resets cleanly instead of leaving revealed=true & quizPick=-1
+  ctx.prevWord();
+  ctx.switchStudyMode("quiz");
+  ctx.prevWord();
+  assert.equal(vm.runInContext("revealed", ctx), false);
+  assert.equal(vm.runInContext("quizPick", ctx), -1);
+
+  // 6) escH escapes double/single quotes for attribute safety
+  assert.equal(vm.runInContext(`escH('a"b\\'c')`, ctx), "a&quot;b&#39;c");
+
+  // 7) confirmReset clears dstat as well
+  ctx.confirmReset();
+  assert.equal(store.get("dstat"), undefined);
+  assert.deepEqual(JSON.parse(JSON.stringify(vm.runInContext("drillStats", ctx))), { ok: 0, fuzzy: 0, bad: 0 });
+
+  // 8) Check dstat included in exportP()
+  ctx.exportP();
+  assert.ok("dstat" in JSON.parse(elements.get("imp").value));
+
+  // 9) relearnSet persisted in sessionStorage across resumeSession()
+  ctx.setMode("card");
+  ctx.start(true);
+  ctx.reveal();
+  ctx.grade(0);
+  assert.equal(vm.runInContext("relearnSet.size", ctx), 1);
+  ctx.resumeSession();
+  assert.equal(vm.runInContext("relearnSet.size", ctx), 1);
+});
+
+test("P2-7 联网兜底发音开关与 Android #pack-bar 校验状态", () => {
   let nativePackCnt = 5;
+  let nativePackReady = false;
+  let nativePackState = "idle";
+  let nativeOnlineSync = null;
   const mockAndroid = {
     play: () => false,
     stop: () => {},
     setDark: () => {},
+    setOnlineAudio: (v) => { nativeOnlineSync = v; },
     sentencePlay: () => false,
     cacheSentence: () => {},
     packCount: () => nativePackCnt,
+    packReady: () => nativePackReady,
     downloadPack: () => {},
-    packStatus: () => JSON.stringify({ state: "idle", percent: -1, unzip: 0, count: nativePackCnt, error: "" }),
+    downloadPackWithCount: () => {},
+    packStatus: () => JSON.stringify({ state: nativePackState, percent: nativePackState === "error" ? 0 : -1, unzip: 0, count: nativePackCnt, ready: nativePackReady, error: nativePackState === "error" ? "<img src=x>" : "" }),
   };
 
   const { ctx, elements, audioCreated } = createFakeDom({}, { AndroidAudio: mockAndroid });
-  // Default onlineAudio is true
+  // Default onlineAudio is true and synced to native
   assert.equal(ctx.CFG.onlineAudio, true);
+  assert.equal(nativeOnlineSync, true);
   ctx.play("abandon");
   assert.equal(audioCreated.length, 1);
 
@@ -454,17 +580,33 @@ test("P2-7 联网兜底发音开关与 Android 满包重启 #pack-bar 状态", (
   ctx.playTts("absent");
   assert.equal(audioCreated.length, 1);
 
-  // #pack-bar after full pack restart (state="idle", percent=-1, count>=SENT_TOTAL)
-  nativePackCnt = 5; // matches sample WORDS.length === 5
+  // Fake count >= SENT_TOTAL WITHOUT ready:true MUST NOT report 100% / all offline
+  nativePackCnt = 5;
+  nativePackReady = false;
   ctx.go("set");
-  const setHtml = elements.get("main").innerHTML;
-  assert.match(setHtml, /width:100%/);
+  let setHtml = elements.get("main").innerHTML;
+  assert.doesNotMatch(setHtml, /全部例句已离线/);
+  assert.match(setHtml, /id="pack-bar"[^>]*width:0%/);
+
+  // Error state MUST keep bar at 0% and escape HTML in error text
+  nativePackState = "error";
+  ctx.go("set");
+  setHtml = elements.get("main").innerHTML;
+  assert.match(setHtml, /id="pack-bar"[^>]*width:0%/);
+  assert.match(setHtml, /&lt;img src=x&gt;/);
+
+  // Verified ready:true shows 100% and complete label
+  nativePackState = "idle";
+  nativePackReady = true;
+  ctx.go("set");
+  setHtml = elements.get("main").innerHTML;
+  assert.match(setHtml, /id="pack-bar"[^>]*width:100%/);
   assert.match(setHtml, /全部例句已离线/);
   assert.match(setHtml, /allowBackup/);
 });
 
-test("v3.8 静态卫生检查：零全角空格 \\u3000、零外部 CDN/字体依赖、关键 SVG/胶囊修复生效", () => {
-  assert.equal([...htmlRaw.matchAll(/\u3000/g)].length, 0, "index.html must contain zero literal \\u3000");
+test("v3.8 静态卫生检查：零特殊 Unicode 空格、零外部 CDN/字体依赖、关键 SVG/胶囊修复生效", () => {
+  assert.equal([...htmlRaw.matchAll(/[\u3000\u00a0\u2000-\u200f\u202f\u205f\ufeff]/g)].length, 0, "index.html must contain zero special unicode spaces");
   const urls = [...new Set([...htmlRaw.matchAll(/https?:\/\/[^\s"'`<>)]+/g)].map((m) => m[0]))];
   for (const u of urls) {
     assert.ok(
@@ -481,10 +623,22 @@ test("v3.8 静态卫生检查：零全角空格 \\u3000、零外部 CDN/字体�
   assert.ok(meaningHtml.includes("pos-v") && meaningHtml.includes("pos-n"));
   assert.equal(meaningHtml.includes("white-space:nowrap"), false);
 
+  // Single-POS and rare POS tags also render .pos-tag capsules
+  const singleMeaning = ctx.renderMeaning("n. 能力；才能");
+  assert.ok(singleMeaning.includes("pos-n") && singleMeaning.includes("pos-tag"));
+  assert.ok(ctx.renderMeaning("pron. 他们；pl. 复数").includes("pos-tag"));
+
+  // Web mode hides empty #pack-bar progress track
+  ctx.go("set");
+  assert.equal(elements.get("main").innerHTML.includes('id="pack-bar"'), false);
+
   ctx.go("stat");
   const statHtml = elements.get("main").innerHTML;
-  assert.match(statHtml, /data-lv="1"/);
-  assert.match(statHtml, /data-lv="4"/);
+  const hmPart = statHtml.match(/class="heatmap-grid"[\s\S]*?<\/div><\/div>/);
+  assert.ok(hmPart, "heatmap-grid must render");
+  assert.match(statHtml, /class="hm-cell" data-lv="0"/);
+  assert.match(statHtml, /class="hm-cell" data-lv="1"/);
+  assert.match(statHtml, /class="hm-cell" data-lv="4"/);
 
   // drillGrade multi-round completion check
   ctx.go("trans");
@@ -497,4 +651,64 @@ test("v3.8 静态卫生检查：零全角空格 \\u3000、零外部 CDN/字体�
   }
   ctx.drillGrade(2);
   assert.equal(vm.runInContext("drillRound.ok", ctx), 0, "drillRound should reset after completing full round");
+});
+
+test("v3.8.2 版本一致性、首项异常快照保留与无遮挡样式检查", () => {
+  const ktPath = path.resolve(__dirname, "../app/src/main/java/com/wcx/mywords/MainActivity.kt");
+  const gradlePath = path.resolve(__dirname, "../app/build.gradle.kts");
+
+  assert.match(htmlRaw, /releases\/download\/v3\.8\.2\/sentence-voice-pack\.zip/);
+  assert.match(htmlRaw, /body\.has-save-fail header\.topbar/);
+  assert.match(htmlRaw, /html\.dark \.pos-n \.pos-tag/);
+  assert.match(htmlRaw, /html\.dark \.pos-adj \.pos-tag/);
+  assert.match(htmlRaw, /html\.dark \.pos-adv \.pos-tag/);
+  assert.equal(htmlRaw.includes("1~500"), false);
+
+  if (fs.existsSync(ktPath)) {
+    const ktRaw = fs.readFileSync(ktPath, "utf8");
+    assert.match(ktRaw, /const val PACK_VERSION = "v3\.8\.2"/);
+    assert.match(ktRaw, /AUDIOFOCUS_LOSS_TRANSIENT/);
+    assert.match(ktRaw, /seenEntries\.add\(safeName\)/);
+    assert.equal([...ktRaw.matchAll(/[\u3000\u00a0\u2000-\u200f\u202f\u205f\ufeff]/g)].length, 0);
+  }
+  if (fs.existsSync(gradlePath)) {
+    const gRaw = fs.readFileSync(gradlePath, "utf8");
+    assert.match(gRaw, /versionCode\s*=\s*31/);
+    assert.match(gRaw, /versionName\s*=\s*"3\.8\.2"/);
+    assert.match(gRaw, /destinationDir\.mkdirs\(\)/);
+    assert.match(gRaw, /dependsOn\(syncWebDocs\)/);
+    assert.equal([...gRaw.matchAll(/[\u3000\u00a0\u2000-\u200f\u202f\u205f\ufeff]/g)].length, 0);
+  }
+
+  // First SRS entry being non-object must still snapshot raw SRS before deleting
+  const rawBadFirst = JSON.stringify({
+    ghostBad: null,
+    abandon: { iv: 3, s: 3, d: 4, r: 2, wCnt: 0, star: false, g: 2, due: 0 },
+  });
+  const env = createFakeDom({ srs: rawBadFirst });
+  assert.equal(env.ctx.S.ghostBad, undefined);
+  assert.equal(env.ctx.S.abandon.iv, 3);
+  const snapKeys = [...env.store.keys()].filter((k) => k.startsWith("srs_types_corrupt_"));
+  assert.equal(snapKeys.length, 1);
+  assert.equal(env.store.get(snapKeys[0]), rawBadFirst);
+
+  // save-fail-bar on set page with native bridge done+ready:false refreshes cleanly
+  let callCount = 0;
+  const mockAndroid = {
+    play: () => false,
+    stop: () => {},
+    setDark: () => {},
+    setOnlineAudio: () => {},
+    sentencePlay: () => false,
+    cacheSentence: () => {},
+    packCount: () => 10,
+    packReady: () => false,
+    downloadPack: () => {},
+    downloadPackWithCount: () => {},
+    packStatus: () => JSON.stringify({ state: "done", percent: 100, unzip: 10, count: 10, ready: false, version: "v3.8.2", error: "" }),
+  };
+  const env2 = createFakeDom({}, { AndroidAudio: mockAndroid });
+  env2.ctx.go("set");
+  assert.doesNotMatch(env2.elements.get("main").innerHTML, /全部例句已离线/);
+  assert.match(env2.elements.get("main").innerHTML, /id="pack-bar"[^>]*width:0%/);
 });

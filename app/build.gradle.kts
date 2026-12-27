@@ -19,8 +19,8 @@ android {
         applicationId = "com.wcx.mywords"
         minSdk = 26
         targetSdk = 34
-        versionCode = 30
-        versionName = "3.8.1"
+        versionCode = 31
+        versionName = "3.8.2"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -59,8 +59,10 @@ android {
 val syncWebDocs = tasks.register<Copy>("syncWebDocs") {
     val docsDir = rootProject.projectDir.resolve("docs")
     onlyIf { docsDir.resolve("index.html").exists() && docsDir.resolve("data.js").exists() }
+    includeEmptyDirs = false
     from(docsDir) { include("index.html", "data.js") }
     into(layout.projectDirectory.dir("src/main/assets/web"))
+    doFirst { destinationDir.mkdirs() }
 }
 tasks.named("preBuild") { dependsOn(syncWebDocs) }
 

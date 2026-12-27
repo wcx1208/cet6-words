@@ -50,8 +50,18 @@ class MainActivity : Activity() {
     /** 单线程串行后台池：音频索引、例句缓存、语音包下载共用，替代裸 Thread */
     private val bg = Executors.newSingleThreadExecutor()
 
-    /** 音频焦点（API 26+）：播放时独占焦点，避免与后台音乐 App 混音 */
-    private val focusListener = AudioManager.OnAudioFocusChangeListener { }
+    /** 音频焦点（API 26+）：播放时独占焦点，失去焦点时自动暂停避免混音 */
+    private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        if (change == AudioManager.AUDIOFOCUS_LOSS ||
+            change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT ||
+            change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK
+        ) {
+            runOnUiThread {
+                runCatching { if (player?.isPlaying == true) player?.pause() }
+                if (change == AudioManager.AUDIOFOCUS_LOSS) abandonAudioFocus()
+            }
+        }
+    }
     private var focusReq: AudioFocusRequest? = null
 
     /** 旧版进度迁移脚本，只在首次启动执行一次 */
@@ -93,10 +103,14 @@ class MainActivity : Activity() {
         web.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
-                // 首次启动：把旧版（≤v2.9 Compose 版）的学习进度搬进网页存储，再重载一次生效
+                // 首次启动：把旧版（≤v2.9 Compose 版）的学习进度搬进网页存储，仅在实际迁移成功时重载一次
                 migrateScript?.let { js ->
                     migrateScript = null
-                    web.evaluateJavascript(js) { web.reload() }
+                    web.evaluateJavascript(js) { res ->
+                        if (!isDestroyed && !isFinishing && res != null && res.contains("migrated")) {
+                            web.reload()
+                        }
+                    }
                 }
             }
 
@@ -206,10 +220,11 @@ class MainActivity : Activity() {
         """
 (function(){
   try{
-    if(localStorage.getItem('srs')) return;
+    if(localStorage.getItem('srs')) return 'skip';
     localStorage.setItem('srs', JSON.stringify(${srs}));
     localStorage.setItem('hist', JSON.stringify(${hist}));
-  }catch(e){}
+    return 'migrated';
+  }catch(e){ return 'err'; }
 })();
 """
     }.getOrNull()
@@ -260,9 +275,13 @@ class MainActivity : Activity() {
     /** 复用同一个 MediaPlayer（reset 后重载），避免频繁切词时反复创建/销毁 */
     private fun ensurePlayer(): MediaPlayer {
         val p = player ?: MediaPlayer().also { mp ->
-            // 复用实例：播放完/出错不销毁，只释放音频焦点，下次 reset 继续用
+            // 复用实例：播放完释放音频焦点；出错时复位脱离 Error 状态，下次直接重载
             mp.setOnCompletionListener { abandonAudioFocus() }
-            mp.setOnErrorListener { _, _, _ -> abandonAudioFocus(); true }
+            mp.setOnErrorListener { failed, _, _ ->
+                abandonAudioFocus()
+                runCatching { failed.reset() }
+                true
+            }
             player = mp
         }
         return p
@@ -305,26 +324,42 @@ class MainActivity : Activity() {
         "https://fanyi.baidu.com/gettts?lan=en&text=" +
             java.net.URLEncoder.encode(text, "UTF-8") + "&spd=$spd&source=web&per=0"
 
+    /** 联网兜底发音开关（与前端 CFG.onlineAudio 同步，拦截已排队的后台缓存请求） */
+    @Volatile private var onlineAudioEnabled = true
+
     /** 后台把一句的发音下载到本地缓存（下次离线可播） */
     private fun cacheSentenceAsync(text: String) {
+        if (!onlineAudioEnabled) return
         bg.execute {
+            if (!onlineAudioEnabled) return@execute
             var tmp: File? = null
             var conn: HttpURLConnection? = null
             try {
                 val f = sentFile(text)
                 if (f.exists() && f.length() > 3500) return@execute
                 // 唯一临时名，避免连续点击同一句时双线程写同一 .tmp
-                tmp = File(sentDir(), f.name + "." + System.nanoTime() + ".tmp")
+                val localTmp = File(sentDir(), f.name + "." + System.nanoTime() + ".tmp")
+                tmp = localTmp
                 conn = URL(baiduTtsUrl(canonText(text), 4)).openConnection() as HttpURLConnection
                 conn.connectTimeout = 15000; conn.readTimeout = 30000
                 conn.setRequestProperty("User-Agent", "Mozilla/5.0")
+                if (!onlineAudioEnabled) { runCatching { localTmp.delete() }; tmp = null; return@execute }
                 if (conn.responseCode !in 200..299) throw IllegalStateException("HTTP ${conn.responseCode}")
-                conn.inputStream.use { inp -> FileOutputStream(tmp).use { out -> inp.copyTo(out) } }
-                if (tmp.length() > 3500) {
-                    if (f.exists()) f.delete()
-                    tmp.renameTo(f); tmp = null
-                    if (packCountN.get() >= 0) packCountN.incrementAndGet()   // 未初始化(-1)时不覆写，等首次磁盘扫描
-                } else tmp.delete()
+                conn.inputStream.use { inp -> FileOutputStream(localTmp).use { out -> inp.copyTo(out) } }
+                if (localTmp.length() > 3500 && onlineAudioEnabled) {
+                    val existed = f.exists()
+                    if (existed) f.delete()
+                    if (localTmp.renameTo(f)) {
+                        tmp = null
+                        if (!existed && packCountN.get() >= 0) packCountN.incrementAndGet()   // 仅在新增文件 rename 成功后计数，避免替换坏文件重复累加
+                    } else {
+                        runCatching { localTmp.delete() }
+                        tmp = null
+                    }
+                } else {
+                    runCatching { localTmp.delete() }
+                    tmp = null
+                }
             } catch (e: Exception) {
                 runCatching { tmp?.delete() }
             } finally {
@@ -349,6 +384,33 @@ class MainActivity : Activity() {
     /** packCount() 磁盘重扫的互斥锁 */
     private val countLock = Any()
 
+    private fun packReadyFile(): File = File(sentDir(), ".pack_ready")
+
+    private fun isPackReady(expectedTotal: Int = 0): Boolean = runCatching {
+        val rf = packReadyFile()
+        if (!rf.exists()) return@runCatching false
+        val obj = JSONObject(rf.readText(Charsets.UTF_8))
+        if (obj.optString("version", "") != PACK_VERSION) return@runCatching false
+        val cnt = obj.optInt("count", 0)
+        val exp = if (expectedTotal > 0) expectedTotal else obj.optInt("expected", 0)
+        cnt > 0 && (exp <= 0 || cnt >= exp)
+    }.getOrDefault(false)
+
+    private fun writePackReady(count: Int, expected: Int): Boolean = runCatching {
+        val rf = packReadyFile()
+        val tmp = File(sentDir(), ".pack_ready.tmp")
+        val json = JSONObject()
+            .put("version", PACK_VERSION)
+            .put("count", count)
+            .put("expected", expected)
+            .put("updatedAt", System.currentTimeMillis())
+            .toString()
+        tmp.writeText(json, Charsets.UTF_8)
+        if (rf.exists()) rf.delete()
+        if (!tmp.renameTo(rf)) { tmp.copyTo(rf, overwrite = true); tmp.delete() }
+        rf.exists() && rf.length() > 0
+    }.getOrDefault(false)
+
     private fun packCount(): Int {
         val cached = packCountN.get()
         if (cached >= 0) return cached
@@ -369,15 +431,15 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun downloadPackAsync(url: String) {
+    private fun downloadPackAsync(url: String, expectedTotal: Int = 0) {
         // 先 CAS 抢占再置状态：旧写法「先查后置」有 TOCTOU，连点两下会起两个线程写坏同一个 zip
         if (!packDownloading.compareAndSet(false, true)) return
         packDone = 0; packTotal = -1; packUnzip = 0; packError = ""
         setPackState("downloading")   // 先清零上一轮计数再置位通知前端，避免读取到残留进度
         bg.execute {
+            val tmpZip = File(cacheDir, "sent_pack.zip")
             var conn: HttpURLConnection? = null
             try {
-                val tmpZip = File(cacheDir, "sent_pack.zip")
                 conn = URL(url).openConnection() as HttpURLConnection
                 conn.connectTimeout = 20000; conn.readTimeout = 60000
                 conn.instanceFollowRedirects = true
@@ -393,20 +455,41 @@ class MainActivity : Activity() {
                     FileOutputStream(tmpZip).use { out ->
                         val buf = ByteArray(64 * 1024)
                         while (true) {
+                            if (Thread.currentThread().isInterrupted) throw InterruptedException("已取消")
                             val n = inp.read(buf)
                             if (n < 0) break
                             out.write(buf, 0, n); packDone += n
                         }
                     }
                 }
+                val seenEntries = HashSet<String>(expectedTotal.coerceAtLeast(64))
                 ZipInputStream(tmpZip.inputStream().buffered()).use { zis ->
                     val dir = sentDir()
                     while (true) {
+                        if (Thread.currentThread().isInterrupted) throw InterruptedException("已取消")
                         val e: ZipEntry = zis.nextEntry ?: break
-                        if (!e.isDirectory && e.name.endsWith(".mp3")) {
-                            val outF = File(dir, File(e.name).name)
-                            FileOutputStream(outF).use { zis.copyTo(it) }
-                            packUnzip++
+                        if (!e.isDirectory) {
+                            val safeName = File(e.name).name
+                            if (safeName.isNotBlank() && !safeName.startsWith(".") && safeName.endsWith(".mp3")) {
+                                val outF = File(dir, safeName)
+                                val tmpF = File(dir, "$safeName.${System.nanoTime()}.tmp")
+                                try {
+                                    FileOutputStream(tmpF).use { zis.copyTo(it) }
+                                    if (tmpF.length() > 3500) {
+                                        if (outF.exists()) outF.delete()
+                                        if (tmpF.renameTo(outF)) {
+                                            if (seenEntries.add(safeName)) packUnzip++
+                                        } else {
+                                            runCatching { tmpF.delete() }
+                                        }
+                                    } else {
+                                        runCatching { tmpF.delete() }
+                                    }
+                                } catch (ex: Exception) {
+                                    runCatching { tmpF.delete() }
+                                    throw ex
+                                }
+                            }
                         }
                         zis.closeEntry()
                     }
@@ -415,10 +498,21 @@ class MainActivity : Activity() {
                 // 计数以磁盘为准：置 -1 触发重扫，避免覆盖掉包外单独缓存的句子数
                 packCountN.set(-1)
                 packCount()
-                packError = if (packUnzip > 0) "" else "包内无音频文件"
-                setPackState(if (packUnzip > 0) "done" else "error")
+                val minRequired = if (expectedTotal > 0) expectedTotal else 1
+                if (packUnzip >= minRequired) {
+                    if (writePackReady(packUnzip, expectedTotal)) {
+                        packError = ""
+                        setPackState("done")
+                    } else {
+                        packError = "写入校验标记失败，请检查存储空间"
+                        setPackState("error")
+                    }
+                } else {
+                    packError = if (packUnzip > 0) "语音包不完整：仅解压 $packUnzip / $minRequired 句" else "包内无有效音频文件"
+                    setPackState("error")
+                }
             } catch (e: Exception) {
-                runCatching { File(cacheDir, "sent_pack.zip").delete() }
+                runCatching { tmpZip.delete() }
                 packError = e.message ?: "下载失败"
                 setPackState("error")
             } finally {
@@ -493,6 +587,12 @@ class MainActivity : Activity() {
             runOnUiThread { applySystemBars(dark) }
         }
 
+        /** 同步网页端「联网兜底发音」开关到原生，拦截已排队的缓存请求 */
+        @JavascriptInterface
+        fun setOnlineAudio(enabled: Boolean) {
+            onlineAudioEnabled = enabled
+        }
+
         /** 例句本地发音：有缓存返回 true 并直接播放 */
         @JavascriptInterface
         fun sentencePlay(text: String): Boolean {
@@ -505,6 +605,7 @@ class MainActivity : Activity() {
         /** 在线播放后顺手缓存，下次离线可用 */
         @JavascriptInterface
         fun cacheSentence(text: String) {
+            if (!onlineAudioEnabled) return
             cacheSentenceAsync(text)
         }
 
@@ -512,21 +613,33 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun packCount(): Int = this@MainActivity.packCount()
 
+        /** 当前版本整包例句是否已通过完整校验 */
+        @JavascriptInterface
+        fun packReady(): Boolean = this@MainActivity.isPackReady()
+
         /** 一键下载整包例句发音（zip） */
         @JavascriptInterface
         fun downloadPack(url: String) {
-            downloadPackAsync(url)
+            downloadPackAsync(url, 0)
+        }
+
+        /** 一键下载整包例句发音（带期望句数校验） */
+        @JavascriptInterface
+        fun downloadPackWithCount(url: String, expectedTotal: Int) {
+            downloadPackAsync(url, expectedTotal)
         }
 
         /** 下载状态，供 JS 轮询：JSON（JSONObject 保证特殊字符安全转义） */
         @JavascriptInterface
         fun packStatus(): String {
-            val percent = if (packTotal > 0) (packDone * 100 / packTotal).toInt() else -1
+            val percent = if (packState == "error") 0 else if (packTotal > 0) ((packDone * 100) / packTotal).toInt().coerceIn(0, 100) else -1
             return org.json.JSONObject()
                 .put("state", packState)
                 .put("percent", percent)
                 .put("unzip", packUnzip)
                 .put("count", this@MainActivity.packCount())
+                .put("ready", this@MainActivity.isPackReady())
+                .put("version", PACK_VERSION)
                 .put("error", packError)
                 .toString()
         }
@@ -543,11 +656,13 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
     }
 
+    @Suppress("DEPRECATION")
     override fun onBackPressed() {
-        // 返回逻辑收敛到前端统一的 window.handleAndroidBack()，页面名不再硬编码在 Kotlin 里
+        // Manifest 未启用 enableOnBackInvokedCallback，API 34 下此回调稳定有效；逻辑统一收敛至前端 handleAndroidBack()
         web.evaluateJavascript(
             "(function(){try{return (typeof window.handleAndroidBack==='function')?String(window.handleAndroidBack()):'exit';}catch(e){return 'exit';}})()"
         ) { result ->
+            if (isDestroyed || isFinishing) return@evaluateJavascript
             if (result == null || !result.contains("nav")) finish()
         }
     }
@@ -565,14 +680,24 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
-        bg.shutdownNow()   // 排队任务不再执行；正在跑的任务随网络超时自然收尾
+        bg.shutdownNow()   // 排队任务不再执行；正在跑的任务检查中断标记后快速退出
+        runCatching { fileCallback?.onReceiveValue(null) }
+        fileCallback = null
         releasePlayer()
-        web.destroy()
+        runCatching {
+            web.stopLoading()
+            web.loadUrl("about:blank")
+            web.removeJavascriptInterface("AndroidAudio")
+            web.webChromeClient = null
+            (web.parent as? android.view.ViewGroup)?.removeView(web)
+            web.destroy()
+        }
         super.onDestroy()
     }
 
     private companion object {
         const val REQ_PICK_IMAGE = 1001
+        const val PACK_VERSION = "v3.8.2"
 
         val BG_LIGHT: Int = Color.rgb(0xEB, 0xF0, 0xFA)
         val BG_DARK: Int = Color.rgb(0x07, 0x0A, 0x12)
