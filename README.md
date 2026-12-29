@@ -162,6 +162,8 @@ flowchart LR
 
 ---
 
+本地打开时请将这两个文件保存在同一目录。网页端断网朗读需要浏览器能识别的本地英语音色。Android 内置单词音频，例句整包需提前下载。在线页面加载后可断网继续练习，离线重新打开网址取决于浏览器缓存。
+
 ## 🔒 隐私与数据主权说明
 
 1. **本地存储零上报**：所有 FSRS-6 记忆曲线（`srs`）、每日学习统计（`hist`）、翻译自评统计（`dstat`）与偏好配置（`cfg`）完全保存在本机 `localStorage` 中，**无注册登录、无广告 SDK、无任何后台数据采集**。
@@ -192,7 +194,7 @@ flowchart LR
 
 - `docs/`：**唯一网页源码与词库目录**（直接部署为 GitHub Pages，Gradle `syncWebDocs` 自动同步至 `app/src/main/assets/web/`，该生成目录已列入 `.gitignore`）
 - `app/`：Android 原生容器（`MainActivity.kt`、`assets/audio/us/` 精确 6081 条内置美音）与 `build.gradle.kts`
-- `test/fsrs.test.mjs`：**14 组全自动回归测试**，覆盖 FSRS-6 曲线、原子导入与 `wall_img` 回滚、损坏留存、队列与跨模式撤销、词性胶囊、Web 端语音包状态与原生并发契约
+- `test/fsrs.test.mjs`：**31 组自动回归测试**，覆盖 FSRS-6 曲线、原子导入与 `wall_img` 回滚、损坏留存、队列与跨模式撤销、词性胶囊、断网发音、跨天续学、旧词键迁移、语音包状态与 6081 条 MP3 索引
 - `CHANGELOG.md`：完整版本演进与每轮深度审查修正明细
 
 ```bash

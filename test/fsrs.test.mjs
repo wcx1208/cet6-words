@@ -190,7 +190,9 @@ function createFakeDom(initialStorage = {}, options = {}) {
 
   const ctx = vm.createContext(sandbox);
   // Load minimal sample WORDS unless fullWords requested
-  if (options.fullWords) {
+  if (options.emptyWords) {
+    vm.runInContext("const WORDS = [];", ctx);
+  } else if (options.fullWords) {
     vm.runInContext(dataRaw, ctx);
   } else {
     vm.runInContext(`const WORDS = [
@@ -210,6 +212,7 @@ function createFakeDom(initialStorage = {}, options = {}) {
     docEl,
     bodyEl,
     audioCreated,
+    dispatchDocument(event) { for (const fn of listeners.get(event) || []) fn(); },
     setThrowOnSetKeys(keys) { throwOnSetKeys = new Set(keys); },
   };
 }
@@ -693,7 +696,6 @@ test("v3.8.2 版本一致性、首项异常快照保留与无遮挡样式检查"
   assert.equal(env.store.get(snapKeys[0]), rawBadFirst);
 
   // save-fail-bar on set page with native bridge done+ready:false refreshes cleanly
-  let callCount = 0;
   const mockAndroid = {
     play: () => false,
     stop: () => {},
@@ -711,6 +713,12 @@ test("v3.8.2 版本一致性、首项异常快照保留与无遮挡样式检查"
   env2.ctx.go("set");
   assert.doesNotMatch(env2.elements.get("main").innerHTML, /全部例句已离线/);
   assert.match(env2.elements.get("main").innerHTML, /id="pack-bar"[^>]*width:0%/);
+  mockAndroid.packStatus = () => JSON.stringify({ state: "done", percent: 100 });
+  env2.dispatchDocument("packstate");
+  assert.notEqual(env2.elements.get("pack-bar").style.width, "100%");
+  mockAndroid.packStatus = () => JSON.stringify({ state: "done", ready: true });
+  env2.dispatchDocument("packstate");
+  assert.equal(env2.elements.get("pack-bar").style.width, "100%");
 });
 
 test("P0 #1 启动容错：缺少 data.js 或 storage 异常时不崩溃且展示重试界面", () => {
@@ -751,6 +759,8 @@ test("P0 #1 启动容错：缺少 data.js 或 storage 异常时不崩溃且展�
   assert.doesNotThrow(() => vm.runInContext(extractMainScript(htmlRaw), ctx));
   assert.match(elements.get("main").innerHTML, /词库文件未能加载/);
   assert.match(elements.get("main").innerHTML, /重新加载/);
+  const empty = createFakeDom({}, { emptyWords: true });
+  assert.match(empty.elements.get("main").innerHTML, /重新加载词库/);
 });
 
 test("P1 #2 parseNote() 全量 6,081 词四分类精准解析（搭配/近义/短语/词根）", () => {
@@ -993,3 +1003,209 @@ test("Verifier 回归：CFG.sfx 开关可正常关/开、生词本取消收藏�
 });
 
 
+
+test("到期复习为空不打开新词、不替换已暂停的队列，跨天仍能恢复", () => {
+  const { ctx, store, elements } = createFakeDom();
+  ctx.start(true);
+  ctx.grade(2);
+  ctx.switchStudyMode("type");
+  const saved = store.get("cet6_sess");
+  assert.equal(JSON.parse(saved).mode, "type");
+  ctx.pauseStudy();
+  vm.runInContext('__day = "previous day"; checkDay()', ctx);
+  ctx.startReviewOnly();
+  assert.equal(ctx.page, "home");
+  assert.equal(store.get("cet6_sess"), saved);
+  assert.match(elements.get("main").innerHTML, /继续上次进度/);
+  const cold = createFakeDom(Object.fromEntries(store));
+  cold.ctx.resumeSession();
+  assert.equal(vm.runInContext("Q[qi].w", cold.ctx), JSON.parse(saved).words[1]);
+  assert.equal(cold.ctx.mode, "type");
+  assert.equal(cold.ctx.todayNewCount(), 1);
+});
+
+test("旧队列缺词按原位置恢复，跟练不二次调度，非法游标不进入学习页", () => {
+  const d = {
+    words: ["obsolete", "ABANDON", "removed", "ability", "abandon"],
+    qi: 2, doneCnt: 2, outcomes: [2, 0], relearn: ["ABANDON"], sessionWrong: ["abandon"],
+    tier: "unknown", mode: "bad", combo: "broken",
+  };
+  const { ctx, store } = createFakeDom({
+    cet6_sess: JSON.stringify(d),
+    srs: JSON.stringify({ abandon: { iv: 0, r: 1, g: 0, s: 0.2, due: Date.now() + 600000 } }),
+  });
+  const before = JSON.stringify(ctx.S.abandon);
+  ctx.resumeSession();
+  assert.equal(vm.runInContext("Q[qi].w", ctx), "ability");
+  assert.equal(vm.runInContext("sessionOutcomes.join()", ctx), "0");
+  ctx.grade(2);
+  assert.equal(vm.runInContext("Q[qi].w", ctx), "abandon");
+  ctx.grade(2);
+  assert.equal(JSON.stringify(ctx.S.abandon), before);
+  for (const qi of [-1, 1.1, "2", 5, 42]) {
+    store.set("cet6_sess", JSON.stringify({ ...d, qi }));
+    assert.equal(ctx.loadSavedSession(), null);
+  }
+});
+
+test("会话单键写满时在内存保留最新位置，恢复写入后可冷启动", () => {
+  const { ctx, setThrowOnSetKeys, store, elements } = createFakeDom();
+  ctx.start(true);
+  ctx.grade(0);
+  setThrowOnSetKeys(["cet6_sess"]);
+  ctx.grade(2);
+  ctx.pauseStudy();
+  assert.match(elements.get("toast-root").firstChild.textContent, /仅在当前页面/);
+  assert.equal(ctx.loadSavedSession().qi, 2);
+  ctx.resumeSession();
+  setThrowOnSetKeys([]);
+  ctx.pauseStudy();
+  const cold = createFakeDom(Object.fromEntries(store));
+  assert.equal(cold.ctx.loadSavedSession().qi, 2);
+  assert.equal(cold.ctx.loadSavedSession().rl.length, 1);
+});
+
+test("跨词库评分及隔日撤销使用原日期，连续插入跟练能逐次回退", () => {
+  const { ctx } = createFakeDom();
+  const original = new Date().toDateString();
+  vm.runInContext('initStudyQueue([WORD_MAP.get("absent")])', ctx);
+  ctx.grade(0);
+  ctx.grade(0);
+  assert.equal(ctx.H[original + "_B"], 2);
+  assert.equal(ctx.H[original + "_C"], undefined);
+  assert.equal(ctx.todayNewCount("B"), 1);
+  assert.equal(vm.runInContext("Q.length", ctx), 3);
+  ctx.Date = class extends Date { toDateString() { return "next day"; } };
+  ctx.H["next day"] = 4;
+  ctx.prevWord();
+  assert.equal(vm.runInContext("Q.length", ctx), 2);
+  assert.equal(ctx.H[original], 1);
+  assert.equal(ctx.S.absent.r, 1);
+  ctx.prevWord();
+  assert.equal(vm.runInContext("Q.length", ctx), 1);
+  assert.equal(ctx.S.absent, undefined);
+  assert.equal(ctx.H[original], undefined);
+  assert.equal(ctx.H[original + "_new_B"], undefined);
+  assert.equal(ctx.H["next day"], 4);
+});
+
+test("随身听提前巩固不增加到期计数，真正到期只计一次", () => {
+  const { ctx } = createFakeDom();
+  ctx.S.abandon = ctx.next(null, 2);
+  ctx.S.ability = { ...ctx.next(null, 2), due: 1 };
+  vm.runInContext('commuteList=pool("C");commuteIdx=0', ctx);
+  ctx.commuteGrade(2);
+  assert.equal(ctx.todayRevCount(), 0);
+  ctx.commuteGrade(2);
+  assert.equal(ctx.todayRevCount(), 1);
+  assert.equal(ctx.todayNewCount(), 0);
+});
+
+test("导入旧备份时规范大小写并保留未知词，翻译统计删除失败则回滚", () => {
+  const prior = { srs: "{}", dstat: JSON.stringify({ ok: 3, fuzzy: 0, bad: 1 }) };
+  const { ctx, store } = createFakeDom(prior, { fullWords: true });
+  const record = { iv: 2, reps: 4, lapses: 1, due: 1 };
+  const payload = JSON.stringify({ srs: { unesco: record, retiredWord: record } });
+  const remove = ctx.localStorage.removeItem;
+  ctx.localStorage.removeItem = (key) => { if (key !== "dstat") remove(key); };
+  assert.equal(ctx.importP(payload), true);
+  assert.equal(ctx.confirmImportP(), false);
+  assert.equal(store.get("srs"), prior.srs);
+  assert.equal(store.get("dstat"), prior.dstat);
+  assert.equal(ctx.S.UNESCO, undefined);
+  ctx.localStorage.removeItem = remove;
+  assert.equal(ctx.importP(payload), true);
+  assert.equal(ctx.confirmImportP(), true);
+  assert.equal(ctx.S.UNESCO.r, 4);
+  assert.equal(ctx.S.retiredWord.wCnt, 1);
+  const cold = createFakeDom(Object.fromEntries(store), { fullWords: true });
+  assert.equal(cold.ctx.S.UNESCO.r, 4);
+});
+
+
+test("断网和关闭联网时只用本地英语音色，旧朗读回调不清掉新发音", () => {
+  const { ctx, audioCreated, elements } = createFakeDom();
+  const spoken = [];
+  ctx.SpeechSynthesisUtterance = class { constructor(text) { this.text = text; } };
+  ctx.speechSynthesis = {
+    cancel() {},
+    getVoices: () => [
+      { lang: "en-US", localService: false }, { lang: "zh-CN", localService: true },
+      { lang: "en-GB", localService: true },
+    ],
+    speak: (u) => spoken.push(u),
+  };
+  ctx.navigator.onLine = false;
+  ctx.play("ability");
+  ctx.playLongSentence("Do your best.");
+  ctx.navigator.onLine = true;
+  ctx.CFG.onlineAudio = false;
+  ctx.playTts("absent");
+  assert.equal(spoken.length, 3);
+  assert.ok(spoken.every((u) => u.voice.localService && u.lang === "en-GB"));
+  spoken[0].onerror();
+  spoken[1].onend();
+  assert.equal(vm.runInContext("currentPlayingKey", ctx), "absent");
+  ctx.speechSynthesis.getVoices = () => [{ lang: "en-US", localService: false }];
+  ctx.play("ability");
+  assert.match(elements.get("toast-root").firstChild.textContent, /离线英语语音/);
+  assert.equal(spoken.length, 3);
+  assert.deepEqual(audioCreated, []);
+});
+
+test("被打断的在线请求不能抢播，超时切换系统语音前停止例句，评分结束旧音频", async () => {
+  const { ctx } = createFakeDom();
+  const clips = [], spoken = [], timers = [];
+  ctx.Audio = class {
+    constructor() { clips.push(this); }
+    play() { return new Promise((_, reject) => { this.reject = reject; }); }
+    pause() { this.paused = true; }
+  };
+  ctx.SpeechSynthesisUtterance = class { constructor(t) { this.text = t; } };
+  ctx.speechSynthesis = { cancel() {}, speak: (u) => spoken.push(u.text) };
+  ctx.setTimeout = (fn, ms) => { timers.push({ fn, ms }); return timers.length; };
+  ctx.playTts("abandon");
+  ctx.play("ability");
+  clips[0].reject(new Error("aborted"));
+  await Promise.resolve();
+  assert.equal(clips[0].paused, true);
+  assert.deepEqual(spoken, []);
+  ctx.playLongSentence("Never abandon hope.");
+  timers.find((t) => t.ms === 4500).fn();
+  assert.equal(clips[2].paused, true);
+  assert.deepEqual(spoken, ["Never abandon hope."]);
+  ctx.start(true);
+  ctx.play("abandon");
+  ctx.grade(2);
+  assert.equal(clips[3].paused, true);
+});
+
+test("长队列进度语义和高亮一致，选错时提供非颜色反馈", () => {
+  const { ctx, elements } = createFakeDom();
+  const progress = ctx.renderSegProgress(1200, 1101, []);
+  assert.match(progress, /role="progressbar".*aria-valuemax="1200" aria-valuenow="1101"/);
+  assert.equal(progress.match(/s-cur/g)?.length, 1);
+  ctx.setMode("quiz");
+  ctx.start(true);
+  ctx.pick((vm.runInContext("Q[qi]._ans", ctx) + 1) % 4);
+  assert.match(elements.get("main").innerHTML, /aria-label="正确答案/);
+  assert.match(elements.get("main").innerHTML, /aria-label="所选错误答案/);
+});
+
+test("Android 美音按原生索引规则与每个词唯一匹配，文件具有 MP3 头", () => {
+  const { ctx } = createFakeDom({}, { fullWords: true });
+  const dir = path.resolve(__dirname, "../app/src/main/assets/audio/us");
+  const key = (s) => s.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
+  const words = vm.runInContext("WORD_LIST", ctx);
+  const expected = new Set(words.map((w) => key(w.w)));
+  assert.equal(expected.size, words.length);
+  const files = fs.readdirSync(dir).filter((f) => f.endsWith(".mp3"));
+  assert.equal(files.length, expected.size);
+  for (const name of files) {
+    assert.ok(expected.delete(key(name.slice(0, -4))), name);
+    const raw = fs.readFileSync(path.join(dir, name));
+    assert.ok(raw.length > 3 && (raw.toString("ascii", 0, 3) === "ID3" ||
+      (raw[0] === 0xff && (raw[1] & 0xe0) === 0xe0)), name);
+  }
+  assert.equal(expected.size, 0);
+});
