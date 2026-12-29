@@ -4,6 +4,17 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=5,viewport-fit=cover">
 <title>我的六级单词</title>
+<meta name="theme-color" content="#F2F2F7" id="theme-color">
+<script>
+if (/^https?:$/.test(location.protocol) && !window.AndroidAudio) {
+  for (const [rel, href] of [["manifest","./manifest.webmanifest"], ["icon","./icon-192.png"], ["apple-touch-icon","./icon-192.png"]]) {
+    const link = document.createElement("link");
+    link.rel = rel;
+    link.href = href;
+    document.head.appendChild(link);
+  }
+}
+</script>
 <meta name="description" content="六级600分备考背单词应用：6081词例句语境、FSRS-6间隔重复调度、智能递进与四种学习模式、磨耳朵随身听、易混双词对决、翻译特训与写作句型库。">
 <meta property="og:title" content="我的六级单词">
 <meta property="og:description" content="六级600分备考背单词应用：6081词例句语境、FSRS-6间隔重复调度、智能递进与四种学习模式、磨耳朵随身听、易混双词对决、翻译特训与写作句型库。">
@@ -1192,6 +1203,7 @@ document.documentElement.setAttribute("data-theme",CFG.theme);
 const sys=window.matchMedia&&window.matchMedia("(prefers-color-scheme:dark)").matches;
 const isDark=CFG.theme==="dark"||(CFG.theme==="auto"&&sys);
 document.documentElement.classList.toggle("dark",isDark);
+document.getElementById("theme-color")?.setAttribute("content",isDark?"#101016":"#F2F2F7");
 try{if(window.AndroidAudio&&typeof window.AndroidAudio.setDark==="function")window.AndroidAudio.setDark(isDark)}catch(e){}
 try{if(window.AndroidAudio&&typeof window.AndroidAudio.setOnlineAudio==="function")window.AndroidAudio.setOnlineAudio(CFG.onlineAudio!==false)}catch(e){}
 try{if(window.AndroidAudio&&typeof window.AndroidAudio.setRate==="function")window.AndroidAudio.setRate(CFG.audioRate||1)}catch(e){}
@@ -1688,6 +1700,53 @@ function extractTransKeywords(en){
 const stop=new Set(["the","and","for","that","with","from","this","have","has","had","are","was","were","been","being","not","but","its","our","their","they","them","into","over","than","also","such","very","more","most","many","much","only","just","can","will","would","should","could","about","after","before","between","through","during","which","while","where","when","there","here","what","who","whom","whose","one","two","all","both","each","other","some","any","new","old"]);
 const words=[...new Set(String(en||"").match(/[A-Za-z][A-Za-z-]{3,}/g)||[])].filter(w=>!stop.has(w.toLowerCase()));
 return words.slice(0,5);
+}
+
+// Android assets 和本地双文件版无需额外资源。
+const webShell=typeof location!=="undefined"&&/^https?:$/.test(location.protocol)&&!window.AndroidAudio;
+let shellStatus="正在准备离线资源…";
+function setShellStatus(text){
+shellStatus=text;
+const el=document.getElementById("shell-status");
+if(el)el.textContent=text;
+}
+async function startWebShell(){
+if(!window.isSecureContext||!("serviceWorker" in navigator)){
+setShellStatus("当前环境不支持离线重开，请使用支持服务工作线程的 HTTPS 浏览器。");
+return;
+}
+try{
+const registration=await navigator.serviceWorker.register("./sw.js",{scope:"./",updateViaCache:"none"});
+let revision=0;
+function report(){
+const seq=++revision;
+if(registration.waiting&&registration.active){
+setShellStatus("更新已就绪，关闭所有六级单词页面后重新打开即可使用。");
+return;
+}
+const worker=registration.active;
+if(!worker){
+setShellStatus(registration.installing?"正在校验页面和词库…":"离线准备失败，请联网后刷新重试。");
+return;
+}
+const channel=new MessageChannel();
+const finish=ok=>{
+channel.port1.close();
+if(seq===revision)setShellStatus(ok?"页面和词库已就绪，可断网重开。":"离线资源未确认完整，请联网后刷新重试。");
+};
+const timer=setTimeout(()=>finish(false),5000);
+channel.port1.onmessage=e=>{clearTimeout(timer);finish(e.data===true)};
+worker.postMessage("check-shell",[channel.port2]);
+}
+function observe(){
+const installing=registration.installing;
+if(installing)installing.addEventListener("statechange",report);
+report();
+}
+registration.addEventListener("updatefound",observe);
+navigator.serviceWorker.addEventListener("controllerchange",report);
+observe();
+}catch(_){setShellStatus("无法确认离线状态，请检查浏览器存储权限并联网重试。")}
 }
 
 function render(){
@@ -2396,6 +2455,11 @@ const uiPct=Math.round(clamp(Number(CFG.uiA??.94),.60,1)*100);
 const hasCustomImg=(CFG.wall==="custom"||!!CFG.wallImg||!!safeGet("wall_img",""));
 m.innerHTML=`<div class="home-layout"><div>
 <section class="box set-group">
+${webShell?`<div class="set-row" style="padding-top:0;margin-bottom:14px">
+<div><div class="set-lbl">网页离线学习</div>
+<div class="set-desc" id="shell-status" role="status">${shellStatus}</div>
+<div class="set-desc">不含安卓美音和例句包。断网朗读需系统提供本地英语语音。</div></div>
+</div>`:""}
 <h2 class="sec-title">外观与视觉质感</h2>
 <div class="set-row" style="display:block">
 <div><div class="set-lbl">背景壁纸</div><div class="set-desc">内置 7 套护眼渐变与自定义相册壁纸</div></div>
@@ -4041,6 +4105,7 @@ setInterval(checkDay,60000);
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)checkDay()});
 window.addEventListener("resize",()=>{if(page==="list")onVScroll(true);else if(page==="wrong")onWScroll(true)});
 render();
+if(webShell)startWebShell();
 if(storageRecovered)setTimeout(()=>showToast("检测到本地缓存异常，已自动保留损坏副本（可在偏好页导出抢救）"),400);
 </script>
 </body>
