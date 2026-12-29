@@ -712,3 +712,284 @@ test("v3.8.2 版本一致性、首项异常快照保留与无遮挡样式检查"
   assert.doesNotMatch(env2.elements.get("main").innerHTML, /全部例句已离线/);
   assert.match(env2.elements.get("main").innerHTML, /id="pack-bar"[^>]*width:0%/);
 });
+
+test("P0 #1 启动容错：缺少 data.js 或 storage 异常时不崩溃且展示重试界面", () => {
+  const throwingStorage = {
+    get length() { throw new Error("SecurityError"); },
+    key() { throw new Error("SecurityError"); },
+    getItem() { throw new Error("SecurityError"); },
+    setItem() { throw new Error("SecurityError"); },
+    removeItem() { throw new Error("SecurityError"); },
+  };
+  const elements = new Map();
+  const makeEl = (id = "") => ({
+    id, innerHTML: "", textContent: "", value: "", scrollTop: 0, clientHeight: 600,
+    firstChild: { textContent: "" },
+    classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
+    style: { setProperty() {}, removeProperty() {}, getPropertyValue() { return ""; } },
+    setAttribute() {}, getAttribute() { return null; }, querySelector() { return null; },
+    addEventListener() {}, focus() {}, select() {}, setSelectionRange() {}, closest() { return null; },
+  });
+  const sandbox = {
+    console, Math, Date, Number, String, Boolean, Array, Object, Map, Set, JSON, RegExp, Error, Promise,
+    encodeURIComponent, decodeURIComponent, parseInt, parseFloat, isNaN, isFinite,
+    localStorage: throwingStorage, sessionStorage: throwingStorage,
+    document: {
+      hidden: false, documentElement: makeEl("html"), body: makeEl("body"), activeElement: null,
+      getElementById(id) { if (!elements.has(id)) elements.set(id, makeEl(id)); return elements.get(id); },
+      querySelectorAll() { return []; }, createElement: makeEl, addEventListener() {}, dispatchEvent() {},
+    },
+    Audio: class { play() { return Promise.resolve(); } pause() {} },
+    CustomEvent: class {},
+    setTimeout: () => 1, clearTimeout: () => {}, setInterval: () => 1, clearInterval: () => {},
+    requestAnimationFrame: (fn) => { if (typeof fn === "function") fn(); return 1; },
+    navigator: {}, matchMedia: () => ({ matches: false, addEventListener() {} }),
+    addEventListener() {}, removeEventListener() {}, scrollTo() {},
+  };
+  sandbox.window = sandbox;
+  const ctx = vm.createContext(sandbox);
+  assert.doesNotThrow(() => vm.runInContext(extractMainScript(htmlRaw), ctx));
+  assert.match(elements.get("main").innerHTML, /词库文件未能加载/);
+  assert.match(elements.get("main").innerHTML, /重新加载/);
+});
+
+test("P1 #2 parseNote() 全量 6,081 词四分类精准解析（搭配/近义/短语/词根）", () => {
+  const { ctx } = createFakeDom({}, { fullWords: true });
+  const wordList = vm.runInContext("WORD_LIST", ctx);
+  const wordMap = vm.runInContext("WORD_MAP", ctx);
+  assert.equal(wordList.length, 6081);
+
+  const pAband = ctx.parseNote(wordMap.get("abandonment"));
+  assert.deepEqual([...pAband.syns], ["rejection", "loose"]);
+  assert.equal(pAband.root, "");
+  assert.equal(pAband.cols.length, 0);
+
+  const pAcct = ctx.parseNote(wordMap.get("accountant"));
+  assert.deepEqual([...pAcct.phrases], ["certified public accountant"]);
+  assert.equal(pAcct.root, "");
+
+  const pAbs = ctx.parseNote(wordMap.get("abstract"));
+  assert.ok(pAbs.syns.includes("brief") && pAbs.syns.includes("summary"));
+  assert.ok(pAbs.phrases.includes("in the abstract"));
+  assert.ok(pAbs.root.includes("abs(离去)"));
+  assert.equal(pAbs.cols.length, 0);
+
+  const pGaze = ctx.parseNote(wordMap.get("gaze"));
+  assert.ok(pGaze.root.includes("比尔·盖茨"), "internal middot in 比尔·盖茨 must be preserved");
+
+  for (const w of wordList) {
+    const pn = ctx.parseNote(w);
+    assert.equal(/^近[:：]|^短语[:：]/.test(pn.root), false, `Misclassified root on ${w.w}: ${pn.root}`);
+    assert.equal(pn.cols.some((c) => /^近[:：]|^短语[:：]/.test(c)), false, `Misclassified col on ${w.w}`);
+  }
+});
+
+test("P1 #3 学习暂停与续学：localStorage 持久化、0进度清理、Back/Esc 不清空队列", () => {
+  const { ctx, store, elements } = createFakeDom();
+  ctx.setMode("card");
+  ctx.start(true);
+  // Exit with 0 progress must clear cet6_sess so Home does not show phantom Resume
+  ctx.finishOrExitStudy();
+  assert.equal(store.get("cet6_sess"), undefined);
+  assert.doesNotMatch(elements.get("main").innerHTML, /继续上次进度/);
+
+  // Complete 1 card, then press Android Back -> pauses cleanly and preserves queue in localStorage
+  ctx.start(true);
+  ctx.reveal();
+  ctx.grade(2);
+  assert.equal(ctx.handleAndroidBack(), "nav");
+  assert.ok(store.get("cet6_sess"), "cet6_sess should persist in localStorage");
+  assert.match(elements.get("main").innerHTML, /继续上次进度/);
+
+  // Resume restores progress, then HUD button offers Pause vs Summary modal
+  ctx.resumeSession();
+  assert.equal(vm.runInContext("doneCnt", ctx), 1);
+  ctx.finishOrExitStudy();
+  assert.match(elements.get("modal-root").innerHTML, /暂停，稍后继续/);
+  assert.match(elements.get("modal-root").innerHTML, /结束本轮并小结/);
+  ctx.endStudyWithSummary();
+  assert.equal(store.get("cet6_sess"), undefined);
+});
+
+test("P1 #4 FSRS-6 遗忘后 Hard<Good<Easy、跟练卡准确标签、Hard-only 不误标记牢与考前间隔压缩", () => {
+  const { ctx } = createFakeDom();
+  const DAY = 86_400_000, MIN = 60_000;
+  // 4a: Post-lapse cards must strictly satisfy Hard(1d) < Good(>=2d) < Easy(>=4d)
+  for (const seq of [[0], [2, 0], [2, 2, 0], [1, 0], [3, 0]]) {
+    let st = null, t = 1_700_000_000_000;
+    for (const g of seq) {
+      st = ctx.next(st, g, t);
+      t += g === 0 ? 10 * MIN : st.iv * DAY;
+    }
+    const h = ctx.next(st, 1, t);
+    const gd = ctx.next(st, 2, t);
+    const ez = ctx.next(st, 3, t);
+    assert.equal(h.iv, 1, `Post-lapse Hard should be 1d after ${JSON.stringify(seq)}`);
+    assert.ok(gd.iv > h.iv && ez.iv > gd.iv, `Expected Hard(${h.iv}) < Good(${gd.iv}) < Easy(${ez.iv})`);
+  }
+
+  // 4b: Relearn card labels accurately say relearn instead of "2天后"
+  assert.match(ctx.nextIntervalLabel(2, null, true), /复测/);
+  assert.doesNotMatch(ctx.nextIntervalLabel(2, null, true), /天后/);
+
+  // 4c: Repeated Hard-only card MUST NOT be falsely marked mastered()
+  let sh = null, now = 1_700_000_000_000;
+  for (let i = 0; i < 6; i++) {
+    sh = ctx.next(sh, 1, now);
+    now += Math.max(1, sh.iv) * DAY;
+  }
+  ctx.S.abandon = sh;
+  assert.equal(ctx.mastered("abandon"), false, "Hard-only card (g===1) must never be mastered");
+
+  // Exam-deadline clamping compresses intervals when enabled
+  const soon = new Date(Date.now() + 10 * DAY);
+  ctx.CFG.examDate = `${soon.getFullYear()}-${String(soon.getMonth() + 1).padStart(2, "0")}-${String(soon.getDate()).padStart(2, "0")}`;
+  ctx.CFG.examClamp = true;
+  const clamped = ctx.next({ iv: 15, s: 15, d: 3.5, r: 4, wCnt: 0, g: 2, due: Date.now(), lr: Date.now() - 15 * DAY }, 2);
+  assert.ok(clamped.iv <= 9, `Expected examClamp interval <= 9, got ${clamped.iv}`);
+});
+
+test("P1 #6 & #7 稳定每日目标环、翻译不污染词汇计数、markWordDue 不损坏历史与 giveHint 保留前缀", () => {
+  const now = Date.now(), DAY = 86_400_000;
+  const { ctx, elements } = createFakeDom({
+    srs: JSON.stringify({
+      abandon: { iv: 10, s: 10, d: 4.0, r: 3, wCnt: 0, star: false, g: 2, due: now - 1000, lr: now - 10 * DAY },
+    }),
+  });
+
+  // Daily goal stays stable before & after completing a due review
+  const goalBefore = ctx.dailyGoalTarget("C");
+  ctx.setMode("card");
+  ctx.startReviewOnly();
+  ctx.reveal();
+  ctx.grade(2);
+  const goalAfter = ctx.dailyGoalTarget("C");
+  assert.equal(goalAfter, goalBefore, "Completing due review must not shrink dailyGoalTarget");
+
+  // drillGrade must NOT inflate H[today()]
+  const todayKey = new Date().toDateString();
+  const countBefore = ctx.H[todayKey] || 0;
+  ctx.go("trans");
+  ctx.drillSetTag("中国文化");
+  ctx.drillGrade(2);
+  assert.equal(ctx.H[todayKey] || 0, countBefore, "Translation drill must not pollute vocabulary count");
+
+  // markWordDue preserves wCnt & stability on learned card
+  ctx.S.abandon = { iv: 12, s: 12.5, d: 3.8, r: 4, wCnt: 0, star: false, g: 2, due: now + 12 * DAY, lr: now };
+  ctx.markWordDue("abandon");
+  assert.equal(ctx.S.abandon.wCnt, 0);
+  assert.equal(ctx.S.abandon.r, 4);
+  assert.equal(ctx.S.abandon.s, 12.5);
+  assert.ok(ctx.S.abandon.due <= Date.now());
+
+  // giveHint preserves user's already-correct typed prefix
+  ctx.setMode("type");
+  ctx.start(true);
+  const curW = vm.runInContext("Q[qi].w", ctx);
+  const pref = curW.slice(0, Math.min(4, curW.length - 2));
+  vm.runInContext(`typed = ${JSON.stringify(pref)};`, ctx);
+  ctx.giveHint();
+  const afterHint = vm.runInContext("typed", ctx);
+  assert.ok(afterHint.startsWith(pref) && afterHint.length === pref.length + 1, `Expected prefix "${pref}" extended by 1, got "${afterHint}"`);
+
+  // Wrong answer in Quiz does not render a green .g-ok button
+  ctx.switchStudyMode("quiz");
+  const wrongIdx = (vm.runInContext("Q[qi]._ans", ctx) + 1) % 4;
+  ctx.pick(wrongIdx);
+  assert.doesNotMatch(elements.get("main").innerHTML, /grade-btn g-ok/);
+});
+
+test("P1/P2 导入导出安全、CSS URL 注入防护、样式与 Android 原生修复检查", () => {
+  // Export clears wall:"custom"; import rejects SVG data URL & clears stale dstat when omitted
+  const { ctx, store, elements } = createFakeDom({
+    cfg: JSON.stringify({ wall: "custom", daily: 25 }),
+    wall_img: "data:image/jpeg;base64,SAFEIMG",
+    dstat: JSON.stringify({ ok: 9, fuzzy: 2, bad: 1 }),
+  });
+  ctx.exportP();
+  const exported = JSON.parse(elements.get("imp").value);
+  assert.equal(exported.cfg.wall, "none");
+
+  const svgAttack = JSON.stringify({
+    srs: { abandon: { iv: 3, s: 3, d: 4, r: 1, wCnt: 0, star: false, g: 2, due: 0 } },
+    cfg: { wall: "custom", wallImg: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=' },
+  });
+  assert.equal(ctx.importP(svgAttack), true);
+  assert.equal(ctx.confirmImportP(), true);
+  assert.notEqual(store.get("wall_img"), 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=');
+  assert.equal(store.get("dstat"), undefined, "Importing backup without dstat should reset stale dstat");
+  assert.deepEqual(JSON.parse(JSON.stringify(vm.runInContext("drillStats", ctx))), { ok: 0, fuzzy: 0, bad: 0 });
+
+  // Static CSS / HTML / Kotlin / Manifest checks
+  assert.match(htmlRaw, /overflow-x:clip/);
+  assert.doesNotMatch(htmlRaw, /html\{[^}]*overflow-x:hidden/);
+  assert.match(htmlRaw, /html\.dark\{[^}]*color-scheme:dark/);
+  assert.equal(htmlRaw.includes("ambientDrift"), false, "GPU-draining ambientDrift animation should be removed");
+  assert.match(htmlRaw, /内置 7 套/);
+  assert.match(htmlRaw, /e\.ctrlKey\|\|e\.metaKey\|\|e\.altKey/);
+
+  const ktPath = path.resolve(__dirname, "../app/src/main/java/com/wcx/mywords/MainActivity.kt");
+  const ktRaw = fs.readFileSync(ktPath, "utf8");
+  assert.match(ktRaw, /AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK/);
+  assert.match(ktRaw, /AudioAttributes/);
+  assert.match(ktRaw, /packExecutor/);
+  assert.match(ktRaw, /audioIndexLatch/);
+  assert.match(ktRaw, /atomicReplace/);
+  assert.match(ktRaw, /resolveInitialDark/);
+
+  const manifestPath = path.resolve(__dirname, "../app/src/main/AndroidManifest.xml");
+  const manifestRaw = fs.readFileSync(manifestPath, "utf8");
+  assert.equal(manifestRaw.includes('screenOrientation="portrait"'), false);
+});
+
+test("Verifier 回归：CFG.sfx 开关可正常关/开、生词本取消收藏实时同步计数与空态、col 搜索与深色主按钮高对比度", () => {
+  // 1) CFG.sfx toggle handler must actually flip true -> false -> true
+  assert.match(htmlRaw, /CFG\.sfx=!\(CFG\.sfx!==false\)/);
+  assert.equal(htmlRaw.includes("CFG.sfx=!(CFG.sfx===false)"), false);
+  const { ctx, elements } = createFakeDom({
+    srs: JSON.stringify({
+      abandon: { iv: 0, e: 2.5, ease: 2.5, due: 0, r: 0, wCnt: 0, star: true, g: 1 },
+      ability: { iv: 0, e: 2.5, ease: 2.5, due: 0, r: 0, wCnt: 0, star: true, g: 1 },
+    }),
+  });
+  ctx.go("set");
+  const setHtml1 = elements.get("main").innerHTML;
+  assert.match(setHtml1, /aria-checked="true"[^>]*aria-label="轻快音效开关"/);
+  const sfxHandler = setHtml1.match(/onclick="(CFG\.sfx=[^"]+)"[^>]*aria-label="轻快音效开关"/);
+  assert.ok(sfxHandler, "sfx toggle onclick handler should exist");
+  vm.runInContext(sfxHandler[1], ctx);
+  assert.equal(ctx.CFG.sfx, false, "First click on sfx switch must disable SFX");
+  assert.match(elements.get("main").innerHTML, /aria-checked="false"[^>]*aria-label="轻快音效开关"/);
+  vm.runInContext(sfxHandler[1], ctx);
+  assert.equal(ctx.CFG.sfx, true, "Second click on sfx switch must re-enable SFX");
+
+  // 2) Mistake Book unstar updates title/CTA/tab counts in place, and renders empty state on last unstar
+  ctx.go("wrong");
+  assert.match(elements.get("main").innerHTML, /生词与错词本（2）/);
+  ctx.toggleStar("abandon");
+  assert.equal(elements.get("wrong-title").textContent, "生词与错词本（1）");
+  assert.equal(elements.get("wrong-tab-all").textContent, "全部 (1)");
+  assert.equal(elements.get("wrong-tab-star").textContent, "仅星标 (1)");
+  assert.match(elements.get("wrong-drill-btn").innerHTML, /专项特训 \(1\)/);
+  ctx.toggleStar("ability");
+  assert.match(elements.get("main").innerHTML, /当前生词与错词本为空/);
+
+  // 3) Mistake Book search includes x.col
+  const envFull = createFakeDom({
+    srs: JSON.stringify({
+      advocate: { iv: 0, e: 2.5, ease: 2.5, due: 0, r: 0, wCnt: 0, star: true, g: 1 },
+    }),
+  }, { fullWords: true });
+  envFull.ctx.go("wrong");
+  // Inject a synthetic col-only keyword on advocate to verify x.col path directly
+  vm.runInContext(`WORD_MAP.get("advocate").col = ["unique_col_probe_xyz"];`, envFull.ctx);
+  envFull.ctx.onWrongSearch("unique_col_probe_xyz", true);
+  assert.equal(vm.runInContext("filteredWrong.length", envFull.ctx), 1);
+
+  // 4) Dark mode primary .btn high contrast rule & non-wrapping Diagnosis/FSRS drawer styling
+  assert.match(htmlRaw, /html\.dark \.btn:not\(\.ghost\):not\(\.subtle\):not\(\.danger\)\{background:#2563EB/);
+  assert.match(htmlRaw, /class="cf-btn nw"[^>]*>捞回 /);
+  assert.match(htmlRaw, /grid-template-columns:repeat\(4,1fr\)/);
+});
+
+

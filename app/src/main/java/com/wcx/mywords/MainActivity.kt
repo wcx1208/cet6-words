@@ -3,11 +3,13 @@ package com.wcx.mywords
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color
-import android.net.Uri
+import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.View
@@ -27,7 +29,9 @@ import java.net.URL
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipEntry
@@ -36,29 +40,41 @@ import kotlin.math.roundToInt
 
 /**
  * 安卓外壳：内嵌与网页版完全同源的 index.html + data.js（assets/web），
- * 发音优先使用 APK 内置的 6090 条真人美音（assets/audio/us），
- * 找不到才退回在线有道，最后用系统 TTS。全部离线可用。
+ * 发音优先使用 APK 内置的 6081 条真人美音（assets/audio/us），
+ * 找不到才退回在线有道/百度，最后用系统语音。全部离线可用。
  */
 class MainActivity : Activity() {
 
     private lateinit var web: WebView
     private var player: MediaPlayer? = null
 
-    /** 小写词 -> 实际音频文件名（去扩展名），兼容 37 个首字母大写的文件 */
+    /** 小写词 -> 实际音频文件名（去扩展名），兼容首字母大写的文件 */
     private val audioMap = ConcurrentHashMap<String, String>(8192)
+    private val audioIndexed = AtomicBoolean(false)
+    private val audioIndexLatch = CountDownLatch(1)
 
-    /** 单线程串行后台池：音频索引、例句缓存、语音包下载共用，替代裸 Thread */
+    /** 后台池分离：bg 负责音频索引与单句缓存；packExecutor 独占整包下载，防止慢请求饿死语音包下载 */
     private val bg = Executors.newSingleThreadExecutor()
+    private val packExecutor = Executors.newSingleThreadExecutor()
 
-    /** 音频焦点（API 26+）：播放时独占焦点，失去焦点时自动暂停避免混音 */
+    /** 语速倍率（0.75 ~ 1.5），供前端磨耳朵与跟读模式调节 */
+    @Volatile private var audioRate = 1.0f
+
+    private val speechAttrs: AudioAttributes by lazy {
+        AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+    }
+
+    /** 短暂压低背景音乐的语音焦点：播放单词/例句时不中断用户正在听的音乐，播完自动归还焦点 */
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
         if (change == AudioManager.AUDIOFOCUS_LOSS ||
-            change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT ||
-            change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK
+            change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
         ) {
             runOnUiThread {
                 runCatching { if (player?.isPlaying == true) player?.pause() }
-                if (change == AudioManager.AUDIOFOCUS_LOSS) abandonAudioFocus()
+                abandonAudioFocus()
             }
         }
     }
@@ -74,11 +90,17 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // 音频索引移到后台线程：6090 个文件名的主线程扫描会拖慢冷启动
+        // 音频索引移到后台线程，并配合 CountDownLatch 消除冷启动早期播放竞态
         bg.execute { indexAudio() }
 
+        val initialDark = resolveInitialDark()
+        val initialBg = if (initialDark) BG_DARK else BG_LIGHT
+        window.decorView.setBackgroundColor(initialBg)
+
         web = WebView(this)
+        web.setBackgroundColor(initialBg)
         setContentView(web)
+        applySystemBars(initialDark)
 
         with(web.settings) {
             javaScriptEnabled = true
@@ -98,12 +120,11 @@ class MainActivity : Activity() {
                 forceDark = WebSettings.FORCE_DARK_OFF
             }
         }
-        web.setBackgroundColor(BG_LIGHT)
         web.addJavascriptInterface(Bridge(), "AndroidAudio")
         web.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
-                // 首次启动：把旧版（≤v2.9 Compose 版）的学习进度搬进网页存储，仅在实际迁移成功时重载一次
+                // 首次启动：把旧版（<=v2.9 Compose 版）的学习进度搬进网页存储，仅在实际迁移成功时重载一次
                 migrateScript?.let { js ->
                     migrateScript = null
                     web.evaluateJavascript(js) { res ->
@@ -149,7 +170,17 @@ class MainActivity : Activity() {
 
         migrateScript = buildMigrationScript()
         web.loadUrl("file:///android_asset/web/index.html")
-        applySystemBars(false)
+    }
+
+    /** 冷启动前读取上次深色状态或系统夜间模式，避免 WebView 渲染前闪白屏 */
+    private fun resolveInitialDark(): Boolean {
+        val saved = runCatching {
+            getSharedPreferences(PREFS_UI, MODE_PRIVATE).getString(KEY_DARK, null)
+        }.getOrNull()
+        if (saved == "dark") return true
+        if (saved == "light") return false
+        val nightMask = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        return nightMask == Configuration.UI_MODE_NIGHT_YES
     }
 
     /**
@@ -238,18 +269,58 @@ class MainActivity : Activity() {
 
     /** 建立词 -> 音频文件索引（一次性约几十毫秒） */
     private fun indexAudio() {
-        runCatching {
+        try {
             assets.list("audio/us")?.forEach { fn ->
                 val base = fn.substringBeforeLast('.')
                 audioMap[audioKey(base)] = base
             }
+        } catch (_: Exception) {
+        } finally {
+            audioIndexed.set(true)
+            audioIndexLatch.countDown()
         }
     }
 
-    /** 词 -> 实际音频文件名（去扩展名），找不到返回 null */
+    /** 词 -> 实际音频文件名（去扩展名），等待冷启动索引并支持直接 openFd 兜底 */
     private fun resolveAsset(word: String): String? {
         val key = audioKey(word)
-        return if (key.isEmpty()) null else audioMap[key]
+        if (key.isEmpty()) return null
+        if (!audioIndexed.get()) {
+            runCatching { audioIndexLatch.await(1500L, TimeUnit.MILLISECONDS) }
+        }
+        audioMap[key]?.let { return it }
+        val candidates = LinkedHashSet<String>().apply {
+            add(key)
+            val trimmed = word.trim()
+            if (trimmed.isNotEmpty()) add(trimmed)
+            add(key.replaceFirstChar { it.uppercase(Locale.US) })
+        }
+        for (cand in candidates) {
+            val found = runCatching {
+                assets.openFd("audio/us/$cand.mp3").use { true }
+            }.getOrDefault(false)
+            if (found) {
+                audioMap[key] = cand
+                return cand
+            }
+        }
+        return null
+    }
+
+    /** 安全原子替换：同目录 renameTo 直接覆盖旧文件；失败时通过临时备份回滚，绝不先删目标文件 */
+    private fun atomicReplace(tmp: File, target: File): Boolean {
+        if (tmp.renameTo(target)) return true
+        return runCatching {
+            val bak = File(target.parentFile, "${target.name}.${System.nanoTime()}.bak")
+            val movedOld = target.exists() && target.renameTo(bak)
+            if (tmp.renameTo(target)) {
+                if (movedOld) runCatching { bak.delete() }
+                true
+            } else {
+                if (movedOld) runCatching { bak.renameTo(target) }
+                false
+            }
+        }.getOrDefault(false)
     }
 
     // ==================== 例句离线音频 ====================
@@ -275,6 +346,7 @@ class MainActivity : Activity() {
     /** 复用同一个 MediaPlayer（reset 后重载），避免频繁切词时反复创建/销毁 */
     private fun ensurePlayer(): MediaPlayer {
         val p = player ?: MediaPlayer().also { mp ->
+            mp.setAudioAttributes(speechAttrs)
             // 复用实例：播放完释放音频焦点；出错时复位脱离 Error 状态，下次直接重载
             mp.setOnCompletionListener { abandonAudioFocus() }
             mp.setOnErrorListener { failed, _, _ ->
@@ -287,6 +359,13 @@ class MainActivity : Activity() {
         return p
     }
 
+    private fun applyPlaybackRate(p: MediaPlayer) {
+        val rate = audioRate.coerceIn(0.75f, 1.5f)
+        if (rate != 1.0f) {
+            runCatching { p.playbackParams = p.playbackParams.setSpeed(rate) }
+        }
+    }
+
     private fun releasePlayer() {
         runCatching { player?.release() }
         player = null
@@ -295,7 +374,9 @@ class MainActivity : Activity() {
 
     private fun requestAudioFocus(): Boolean {
         val am = getSystemService(AUDIO_SERVICE) as AudioManager
-        val req = focusReq ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+        val req = focusReq ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+            .setAudioAttributes(speechAttrs)
+            .setWillPauseWhenDucked(false)
             .setOnAudioFocusChangeListener(focusListener)
             .build().also { focusReq = it }
         return am.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
@@ -311,9 +392,11 @@ class MainActivity : Activity() {
         try {
             val p = ensurePlayer()
             p.reset()
+            p.setAudioAttributes(speechAttrs)
             p.setDataSource(f.absolutePath)
             p.prepare()
             if (!requestAudioFocus()) return
+            applyPlaybackRate(p)
             p.start()
         } catch (e: Exception) {
             releasePlayer()
@@ -348,10 +431,9 @@ class MainActivity : Activity() {
                 conn.inputStream.use { inp -> FileOutputStream(localTmp).use { out -> inp.copyTo(out) } }
                 if (localTmp.length() > 3500 && onlineAudioEnabled) {
                     val existed = f.exists()
-                    if (existed) f.delete()
-                    if (localTmp.renameTo(f)) {
+                    if (atomicReplace(localTmp, f)) {
                         tmp = null
-                        if (!existed && packCountN.get() >= 0) packCountN.incrementAndGet()   // 仅在新增文件 rename 成功后计数，避免替换坏文件重复累加
+                        if (!existed && packCountN.get() >= 0) packCountN.incrementAndGet()
                     } else {
                         runCatching { localTmp.delete() }
                         tmp = null
@@ -398,7 +480,7 @@ class MainActivity : Activity() {
 
     private fun writePackReady(count: Int, expected: Int): Boolean = runCatching {
         val rf = packReadyFile()
-        val tmp = File(sentDir(), ".pack_ready.tmp")
+        val tmp = File(sentDir(), ".pack_ready.${System.nanoTime()}.tmp")
         val json = JSONObject()
             .put("version", PACK_VERSION)
             .put("count", count)
@@ -406,8 +488,10 @@ class MainActivity : Activity() {
             .put("updatedAt", System.currentTimeMillis())
             .toString()
         tmp.writeText(json, Charsets.UTF_8)
-        if (rf.exists()) rf.delete()
-        if (!tmp.renameTo(rf)) { tmp.copyTo(rf, overwrite = true); tmp.delete() }
+        if (!atomicReplace(tmp, rf)) {
+            tmp.copyTo(rf, overwrite = true)
+            runCatching { tmp.delete() }
+        }
         rf.exists() && rf.length() > 0
     }.getOrDefault(false)
 
@@ -432,11 +516,12 @@ class MainActivity : Activity() {
     }
 
     private fun downloadPackAsync(url: String, expectedTotal: Int = 0) {
-        // 先 CAS 抢占再置状态：旧写法「先查后置」有 TOCTOU，连点两下会起两个线程写坏同一个 zip
+        // 先 CAS 抢占再置状态：防止快速连点起两个下载任务
         if (!packDownloading.compareAndSet(false, true)) return
         packDone = 0; packTotal = -1; packUnzip = 0; packError = ""
-        setPackState("downloading")   // 先清零上一轮计数再置位通知前端，避免读取到残留进度
-        bg.execute {
+        setPackState("downloading")
+        // 使用独立 packExecutor，避免被慢速单句缓存请求阻塞
+        packExecutor.execute {
             val tmpZip = File(cacheDir, "sent_pack.zip")
             var conn: HttpURLConnection? = null
             try {
@@ -476,8 +561,7 @@ class MainActivity : Activity() {
                                 try {
                                     FileOutputStream(tmpF).use { zis.copyTo(it) }
                                     if (tmpF.length() > 3500) {
-                                        if (outF.exists()) outF.delete()
-                                        if (tmpF.renameTo(outF)) {
+                                        if (atomicReplace(tmpF, outF)) {
                                             if (seenEntries.add(safeName)) packUnzip++
                                         } else {
                                             runCatching { tmpF.delete() }
@@ -529,9 +613,11 @@ class MainActivity : Activity() {
             assets.openFd("audio/us/$actual.mp3").use { afd ->
                 val p = ensurePlayer()
                 p.reset()
+                p.setAudioAttributes(speechAttrs)
                 p.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
                 p.prepare()
                 if (!requestAudioFocus()) return
+                applyPlaybackRate(p)
                 p.start()
             }
         } catch (e: Exception) {
@@ -544,6 +630,7 @@ class MainActivity : Activity() {
         val bar = if (dark) BG_DARK else BG_LIGHT
         window.statusBarColor = bar
         window.navigationBarColor = bar
+        window.decorView.setBackgroundColor(bar)
         web.setBackgroundColor(bar)
         val light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
                 WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
@@ -583,7 +670,18 @@ class MainActivity : Activity() {
         }
 
         @JavascriptInterface
+        fun setRate(rate: Float) {
+            audioRate = rate.coerceIn(0.75f, 1.5f)
+        }
+
+        @JavascriptInterface
         fun setDark(dark: Boolean) {
+            runCatching {
+                getSharedPreferences(PREFS_UI, MODE_PRIVATE)
+                    .edit()
+                    .putString(KEY_DARK, if (dark) "dark" else "light")
+                    .apply()
+            }
             runOnUiThread { applySystemBars(dark) }
         }
 
@@ -680,7 +778,8 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
-        bg.shutdownNow()   // 排队任务不再执行；正在跑的任务检查中断标记后快速退出
+        bg.shutdownNow()
+        packExecutor.shutdownNow()
         runCatching { fileCallback?.onReceiveValue(null) }
         fileCallback = null
         releasePlayer()
@@ -698,9 +797,11 @@ class MainActivity : Activity() {
     private companion object {
         const val REQ_PICK_IMAGE = 1001
         const val PACK_VERSION = "v3.8.2"
+        const val PREFS_UI = "ui_prefs"
+        const val KEY_DARK = "theme_dark"
 
-        val BG_LIGHT: Int = Color.rgb(0xEB, 0xF0, 0xFA)
-        val BG_DARK: Int = Color.rgb(0x07, 0x0A, 0x12)
+        val BG_LIGHT: Int = Color.rgb(0xF2, 0xF2, 0xF7)
+        val BG_DARK: Int = Color.rgb(0x0A, 0x0B, 0x0F)
 
         // 正则只编译一次：此前 audioKey 每次播放重编译、canonText 每次缓存重编译
         val RE_NON_ALNUM = Regex("[^a-z0-9]+")
