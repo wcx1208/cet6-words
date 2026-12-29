@@ -370,6 +370,49 @@ Cache.prototype.put = function(url, response) {
   }
 }
 
+async function interruptedReview() {
+  const ctx = await isolated(360, 640);
+  try {
+    const p = await ctx.newPage();
+    await p.addInitScript(() => {
+      const set = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (k, v) {
+        if (this === localStorage && k === window.failStudyKey) throw new DOMException("quota", "QuotaExceededError");
+        return set.call(this, k, v);
+      };
+    });
+    await p.goto(entry);
+    await p.waitForFunction(() => !!navigator.serviceWorker.controller);
+    await p.getByRole("radio", { name: "认词" }).tap();
+    await p.getByRole("button", { name: /开始今日背词/ }).tap();
+    const reveal = p.locator(".tap-reveal-btn");
+    const pass = p.locator(".grade-btn.g-ok");
+    const retry = p.getByRole("button", { name: "重试保存" });
+    await reveal.tap();
+    await p.evaluate(() => { window.failStudyKey = "srs"; });
+    await pass.tap();
+    await retry.waitFor();
+    assert.deepEqual(await p.evaluate(() => [qi, todayNewCount(), document.getElementById("main").inert]), [0, 0, true]);
+    await retry.tap();
+    await p.evaluate(() => { window.failStudyKey = null; });
+    await retry.tap();
+    await retry.waitFor({ state: "hidden" });
+    assert.deepEqual(await p.evaluate(() => [qi, todayNewCount(), S[Q[0].w].r]), [1, 1, 1]);
+
+    await reveal.tap();
+    const next = await p.evaluate(() => { window.failStudyKey = "cet6_sess"; return Q[2].w; });
+    await pass.tap();
+    await retry.waitFor();
+    assert.equal(await p.evaluate(() => qi), 1);
+    await p.reload();
+    await p.getByRole("button", { name: /继续上次进度/ }).tap();
+    assert.deepEqual(await p.evaluate(() => [
+      Q[qi].w, qi, todayNewCount(), S[Q[1].w].r, localStorage.getItem("cet6_attempt"),
+    ]), [next, 2, 2, 1, null]);
+    console.log("PASS 评分中断锁定、原地重试、刷新后幂等恢复");
+  } finally { await ctx.close(); }
+}
+
 async function localFiles() {
   const ctx = await isolated(360, 640, true);
   try {
@@ -396,6 +439,7 @@ try {
   ] });
   console.log("Chrome", browser.version());
   for (const [width, height] of [[360, 640], [390, 844], [430, 932]]) await ui(width, height);
+  await interruptedReview();
   await pwa();
   await localFiles();
   assert.deepEqual(errors, []);

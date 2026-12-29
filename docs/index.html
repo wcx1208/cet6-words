@@ -759,6 +759,7 @@ corruptRawFallback[k]=raw;
 storageRecovered=true;
 }
 }else{
+if(k==="hist"||k==="srs")protectedCorruptKeys.add(k);
 storageRecovered=true;
 }
 return d;
@@ -808,7 +809,97 @@ function isSafeWallDataUrl(v){
 return typeof v==="string"&&/^data:image\/(?:png|jpe?g|webp|gif|avif|bmp);base64,[A-Za-z0-9+/=\s]+$/i.test(v.trim());
 }
 
-var S=safeLoad("srs",{}),H=safeLoad("hist",{}),CFG=Object.assign({daily:20,examDate:defaultExamDate(),auto:false,cloze:true,scenic:true,incBook:true,quizAuto:true,sfx:true,onlineAudio:true,examClamp:false,audioRate:1,dictMask:"all",theme:safeGet("theme","auto")||"auto",wall:"none",wallA:.55,uiA:.94},safeLoad("cfg",{}));
+// 单写入者的预写日志。只保存一张卡、受影响的计数和会话后镜像，不复制 S/H。
+const ATTEMPT_KEY="cet6_attempt";
+let pendingAttempt=null,recoveryBlocked=false;
+function studyBlocked(){return recoveryBlocked||!!pendingAttempt}
+function writeChecked(key,value){
+if(localStorage.getItem(key)===value)return;
+if(value===null)localStorage.removeItem(key);
+else localStorage.setItem(key,value);
+if(localStorage.getItem(key)!==value)throw new Error("未能核验 "+key);
+}
+function readMap(key){
+const raw=localStorage.getItem(key);
+if(raw===null)return {};
+const obj=JSON.parse(raw);
+if(!obj||typeof obj!=="object"||Array.isArray(obj))throw new Error("记录损坏");
+return obj;
+}
+function attemptKeys({day,wordTier,wasNew,wasRev}){
+const keys=[day,day+"_"+wordTier];
+if(wasNew)keys.push(day+"_new",day+"_new_"+wordTier);
+else if(wasRev)keys.push(day+"_rev_"+wordTier);
+return keys;
+}
+function checkAttempt(tx){
+const plain=x=>x&&typeof x==="object"&&!Array.isArray(x);
+const validWord=w=>typeof w==="string"&&w.length>0&&!["__proto__","constructor","prototype"].includes(w);
+const count=n=>Number.isSafeInteger(n)&&n>=0;
+if(!plain(tx)||tx.v!==1||typeof tx.id!=="string"||!tx.id||!validWord(tx.word)||
+   !(tx.state===null||(plain(tx.state)&&Number.isFinite(tx.state.iv)))||
+   !plain(tx.hist)||!validWord(tx.day)||!TIERS.some(([key])=>key===tx.wordTier))throw new Error("评分日志损坏");
+const keys=attemptKeys(tx);
+if(Object.keys(tx.hist).length!==keys.length||
+   !keys.every(k=>tx.hist[k]===null||(Number.isFinite(tx.hist[k])&&tx.hist[k]>=0)))throw new Error("统计日志损坏");
+const s=tx.session;
+if(tx.commute!==(s===undefined))throw new Error("缺少队列记录");
+if(s!==undefined&&s!==null&&(!plain(s)||s.attemptId!==tx.id||!count(s.qi)||!count(s.doneCnt)||
+   !Array.isArray(s.words)||s.qi>=s.words.length||!s.words.every(validWord)||
+   !Array.isArray(s.relearn)||!Array.isArray(s.outcomes)||!Array.isArray(s.sessionWrong)))throw new Error("队列日志损坏");
+}
+function applyValues(target,values){
+for(const [key,value] of Object.entries(values)){
+if(value===null)delete target[key];else target[key]=value;
+}
+}
+function flushAttempt(tx,raw,srs,hist){
+if(protectedCorruptKeys.has("srs")||protectedCorruptKeys.has("hist"))throw new Error("原记录受保护");
+if(localStorage.getItem(ATTEMPT_KEY)!==raw)throw new Error("评分日志已变更");
+// 正常路径直接序列化原有对象，失败只回退内存中被改动的几项。
+const beforeCard=srs[tx.word]??null;
+const beforeCounts=Object.fromEntries(Object.keys(tx.hist).map(k=>[k,hist[k]??null]));
+try{
+applyValues(srs,{[tx.word]:tx.state});
+applyValues(hist,tx.hist);
+writeChecked("srs",JSON.stringify(srs));
+writeChecked("hist",JSON.stringify(hist));
+// 随身听没有学习队列。明确的 null 才表示最后一题或撤销至零进度。
+if(tx.session!==undefined){
+writeChecked("cet6_sess",tx.session===null?null:JSON.stringify(tx.session));
+if(safeSessGet("cet6_sess")!==null){
+sessionStorage.removeItem("cet6_sess");
+if(sessionStorage.getItem("cet6_sess")!==null)throw new Error("旧会话未清除");
+}
+}
+if(localStorage.getItem(ATTEMPT_KEY)!==raw)throw new Error("评分日志已变更");
+writeChecked(ATTEMPT_KEY,null);
+}catch(e){
+applyValues(srs,{[tx.word]:beforeCard});
+applyValues(hist,beforeCounts);
+throw e;
+}
+}
+function recoverAttempt(){
+try{
+const raw=localStorage.getItem(ATTEMPT_KEY);
+if(raw!==null){
+const tx=JSON.parse(raw);
+// 相同队列只引用上一次已核验的词序。写入会话后、清日志前中断也可重放。
+if(tx?.baseId&&tx.session&&!Object.prototype.hasOwnProperty.call(tx.session,"words")){
+const base=readMap("cet6_sess");
+if(base.attemptId!==tx.baseId&&base.attemptId!==tx.id)throw new Error("队列已变更");
+tx.session={tier:tx.session.tier,mode:tx.session.mode,words:base.words,...tx.session};
+}
+checkAttempt(tx);
+flushAttempt(tx,raw,readMap("srs"),readMap("hist"));
+}
+return true;
+}catch(_){return false}
+}
+// 先重放，再由原有的 safeLoad 和 sanitizeState 处理旧格式。失败时不暴露半写入状态。
+recoveryBlocked=!recoverAttempt();
+var S=recoveryBlocked?{}:safeLoad("srs",{}),H=recoveryBlocked?{}:safeLoad("hist",{}),CFG=Object.assign({daily:20,examDate:defaultExamDate(),auto:false,cloze:true,scenic:true,incBook:true,quizAuto:true,sfx:true,onlineAudio:true,examClamp:false,audioRate:1,dictMask:"all",theme:safeGet("theme","auto")||"auto",wall:"none",wallA:.55,uiA:.94},safeLoad("cfg",{}));
 if(!CFG._v3ui){
 if(CFG.uiA===undefined||CFG.uiA===.66||CFG.uiA===1)CFG.uiA=.94;
 CFG._v3ui=1;
@@ -1224,13 +1315,22 @@ var saveFailed=false;
 const saveFailKeys={srs:false,hist:false,cfg:false};
 function updateSaveBanner(){
 const hasProt=protectedCorruptKeys.size>0;
-saveFailed=!!(saveFailKeys.srs||saveFailKeys.hist||saveFailKeys.cfg||hasProt);
+const blocked=studyBlocked();
+for(const id of ["topbar","main","nav","modal-root"]){
+const el=document.getElementById(id);if(el)el.inert=blocked;
+}
+saveFailed=!!(blocked||saveFailKeys.srs||saveFailKeys.hist||saveFailKeys.cfg||hasProt);
 window.saveFailed=saveFailed;
 if(document.body&&document.body.classList)document.body.classList.toggle("has-save-fail",saveFailed);
 const bar=document.getElementById("save-fail-bar");
 if(!bar)return;
 if(!saveFailed){bar.style.display="none";bar.innerHTML="";return}
 bar.style.display="";
+if(blocked){
+const tip=recoveryBlocked?"进度恢复未完成，请检查存储后重试。":pendingAttempt.logged?"保存未完成，已安全暂停。请重试，无需重复评分。":"暂存失败，尚未提交。请勿关闭页面，检查存储后重试。";
+bar.innerHTML=`<div class="save-fail-bar"><span>${tip}</span><button type="button" class="sf-btn" onclick="retryAttempt()">重试保存</button></div>`;
+return;
+}
 const tip=hasProt?"⚠️ 检测到损坏缓存未能留存副本，已暂停覆盖原键以防数据丢失！请立即导出抢救。":"⚠️ 本地存储空间已满，最新学习进度未能落盘保存！请清理相册壁纸或立即导出备份。";
 const act=hasProt?`<button type="button" class="sf-btn" onclick="go('set');exportCorruptBackup()">导出损坏副本</button>`:`<button type="button" class="sf-btn" onclick="exportBackupNow()">立即导出备份</button>`;
 bar.innerHTML=`<div class="save-fail-bar"><span>${tip}</span>${act}</div>`;
@@ -1240,12 +1340,14 @@ if(page!=="set"){page="set";window.page="set";render()}
 exportP();
 }
 function saveHistOnly(){
+if(studyBlocked())return false;
 window.H=H;
 if(protectedCorruptKeys.has("hist")){saveFailKeys.hist=true;updateSaveBanner();return false}
 try{localStorage.setItem("hist",JSON.stringify(H));saveFailKeys.hist=false;updateSaveBanner();return true}
 catch(e){saveFailKeys.hist=true;updateSaveBanner();return false}
 }
 function saveSrsOnly(){
+if(studyBlocked())return false;
 window.S=S;
 if(protectedCorruptKeys.has("srs")){saveFailKeys.srs=true;updateSaveBanner();return false}
 try{localStorage.setItem("srs",JSON.stringify(S));saveFailKeys.srs=false;updateSaveBanner();return true}
@@ -1258,6 +1360,7 @@ try{localStorage.setItem("cfg",JSON.stringify(CFG));saveFailKeys.cfg=false;updat
 catch(e){saveFailKeys.cfg=true;updateSaveBanner();return false}
 }
 function save(){
+if(studyBlocked())return false;
 window.S=S;window.H=H;window.CFG=CFG;
 let ok=true;
 if(protectedCorruptKeys.has("srs")){saveFailKeys.srs=true;ok=false}else{try{localStorage.setItem("srs",JSON.stringify(S));saveFailKeys.srs=false}catch(e){saveFailKeys.srs=true;ok=false}}
@@ -1268,16 +1371,67 @@ return ok;
 }
 const today=()=>new Date().toDateString();
 function todayRevCount(t=tier){return Math.max(0,Number(H[today()+"_rev_"+t])||0)}
-// 评分与撤销共用同一组日期和词库键，每次只写一次历史。
-function recordAttempt({day,wordTier,wasNew,wasRev},delta=1){
-const keys=[day,day+"_"+wordTier];
-if(wasNew)keys.push(day+"_new",day+"_new_"+wordTier);
-else if(wasRev)keys.push(day+"_rev_"+wordTier);
-for(const key of keys){
-const count=(Number(H[key])||0)+delta;
-if(count>0)H[key]=count;else delete H[key];
+// 在同一尝试内固定日期、FSRS 时间戳、历史计数和队列位置。重试不再计算评分。
+function submitAttempt(attempt,state,session,delta,finish){
+if(studyBlocked())return false;
+if(protectedCorruptKeys.has("srs")||protectedCorruptKeys.has("hist")){
+updateSaveBanner();showToast("学习数据受保护，已暂停评分，请先导出抢救");return false;
 }
-saveHistOnly();
+const {day,wordTier,wasNew,wasRev,word}=attempt;
+const keys=attemptKeys(attempt);
+const hist=Object.fromEntries(keys.map(k=>[k,Math.max(0,(Number(H[k])||0)+delta)||null]));
+const id=Date.now().toString(36)+"-"+Math.random().toString(36).slice(2);
+if(session)session.attemptId=id;
+pendingAttempt={tx:{v:1,id,day,wordTier,wasNew,wasRev,word,state,hist,commute:session===undefined,session},finish};
+return retryAttempt();
+}
+function encodeAttempt(tx){
+checkAttempt(tx);
+if(tx.session){
+const raw=localStorage.getItem("cet6_sess");
+let base;
+try{base=JSON.parse(raw)}catch(_){}
+const {words,...cursor}=tx.session;
+if(typeof base?.attemptId==="string"&&base.attemptId&&Array.isArray(base.words)&&
+   base.words.length===words.length&&words.every((w,i)=>w===base.words[i])){
+return JSON.stringify({...tx,baseId:base.attemptId,session:cursor});
+}
+}
+return JSON.stringify(tx);
+}
+function retryAttempt(){
+if(recoveryBlocked){
+if(!recoverAttempt()){showToast("仍无法恢复，请检查存储权限和剩余空间");return false}
+recoveryBlocked=false;
+S=safeLoad("srs",{});H=safeLoad("hist",{});
+sanitizeState();updateSaveBanner();render();
+return true;
+}
+const pending=pendingAttempt;
+if(!pending)return false;
+const retrying=!!pending.raw;
+const {tx,finish}=pending;
+try{
+const existing=localStorage.getItem(ATTEMPT_KEY);
+if(!pending.raw)pending.raw=encodeAttempt(tx);
+if(existing!==null&&existing!==pending.raw)throw new Error("已有待恢复的评分");
+writeChecked(ATTEMPT_KEY,pending.raw);
+pending.logged=true;
+flushAttempt(tx,pending.raw,S,H);
+}catch(_){
+clearTimeout(window.__qzTimer);
+if(commutePlaying)stopCommute();else stopAudio();
+if(pending.logged&&tx.session)volatileSession=JSON.stringify(tx.session);
+if(retrying)showToast("仍无法保存，请检查存储权限和剩余空间");
+updateSaveBanner();
+return false;
+}
+pendingAttempt=null;
+if(tx.session!==undefined)volatileSession=null;
+saveFailKeys.hist=false;saveFailKeys.srs=false;
+updateSaveBanner();
+finish();
+return true;
 }
 function dailyGoalTarget(t=tier,dueN=null){
 const dNow=dueN===null?pool(t).filter(x=>isLearned(x.w)&&due(x.w)).length:dueN;
@@ -1334,7 +1488,7 @@ let lastStudyActivity=Date.now();
 function touchActivity(){lastStudyActivity=Date.now()}
 ["pointerdown","keydown","touchstart"].forEach(ev=>{try{document.addEventListener(ev,touchActivity,{passive:true})}catch(_){}});
 setInterval(()=>{
-if(page==="study"&&!document.hidden&&Q[qi]&&(Date.now()-lastStudyActivity)<120000){
+if(!studyBlocked()&&page==="study"&&!document.hidden&&Q[qi]&&(Date.now()-lastStudyActivity)<120000){
 const t=today();H[t+"_sec"]=(H[t+"_sec"]||0)+5;H.totalSec=(H.totalSec||0)+5;saveHistOnly();
 }
 },5000);
@@ -1373,15 +1527,20 @@ return false;
 // 存储写满时仍能在当前页面暂停，不能把上一张卡的旧位置当成成功保存。
 let volatileSession=null;
 function clearSavedSession(){
+if(studyBlocked())return false;
 volatileSession=null;
 safeDel("cet6_sess");
 safeSessDel("cet6_sess");
 }
-function saveSession(){
-if(!Q.length||qi>=Q.length||(!doneCnt&&!relearnSet.size)){
-clearSavedSession();return true;
+function sessionImage(words,qi,doneCnt,combo,maxCombo,sessionWrong,outcomes,relearn){
+if(qi>=words.length||(!doneCnt&&!relearn.size))return null;
+return {tier,mode,words,qi,doneCnt,combo,maxCombo,sessionWrong,outcomes,relearn:[...relearn],savedAt:Date.now()};
 }
-const raw=JSON.stringify({tier,mode,words:Q.map(x=>x.w),qi,doneCnt,combo,maxCombo,sessionWrong:sessionWrong.map(x=>x.w),outcomes:sessionOutcomes,relearn:[...relearnSet],savedAt:Date.now()});
+function saveSession(){
+if(studyBlocked())return false;
+const image=sessionImage(Q.map(x=>x.w),qi,doneCnt,combo,maxCombo,sessionWrong.map(x=>x.w),sessionOutcomes,relearnSet);
+if(!image){clearSavedSession();return true}
+const raw=JSON.stringify(image);
 const saved=safeSet("cet6_sess",raw);
 if(!saved&&!volatileSession)showToast("本轮位置仅在当前页面保留，请勿刷新或关闭");
 volatileSession=saved?null:raw;
@@ -1750,6 +1909,10 @@ observe();
 }
 
 function render(){
+if(studyBlocked()&&WORDS_READY){
+if(recoveryBlocked)R("main","<div class='box tc'>学习已暂停，等待恢复上次记录。</div>");
+return;
+}
 window.page=page;
 document.body.setAttribute("data-page",page);
 const m=document.getElementById("main");
@@ -2742,7 +2905,11 @@ const sEl=document.getElementById("wrong-tab-star");
 if(sEl)sEl.textContent=`仅星标 (${onlyStarN})`;
 return false;
 }
+function starredCard(previous){
+return previous?{...previous,star:true}:{iv:0,e:2.5,ease:2.5,due:0,r:0,wCnt:0,star:true,g:1};
+}
 function toggleStar(wKey){
+if(studyBlocked())return;
 const cur=S[wKey];
 let nextStar=true;
 if(cur){
@@ -2750,7 +2917,7 @@ nextStar=!cur.star;
 cur.star=nextStar;
 if(!nextStar&&!isLearnedState(cur)&&!cur.wCnt){delete S[wKey]}
 }else{
-S[wKey]={iv:0,e:2.5,ease:2.5,due:0,r:0,wCnt:0,star:true,g:1};
+S[wKey]=starredCard(null);
 }
 saveSrsOnly();
 showToast(nextStar?`★ 已加入生词本：${wKey}`:`已移出生词本：${wKey}`);
@@ -2774,6 +2941,7 @@ if(!updateWrongHeaderCounts())rebuildWrongList(false);
 
 // 修复 #16：设为待复习仅更新 due=now，绝不调用 next(..., 0) 污染失误次数与稳定性，也不双写存储
 function markWordDue(wKey){
+if(studyBlocked())return;
 const now=Date.now(),cur=S[wKey];
 if(cur&&isLearnedState(cur)){
 cur.due=now;
@@ -2784,6 +2952,7 @@ saveSrsOnly();closeModal(true);showToast("已加入待复习队列");
 }
 window.markWordDue=markWordDue;
 function markWordMastered(wKey){
+if(studyBlocked())return;
 const now=Date.now(),cur=S[wKey];
 S[wKey]={iv:30,e:2.6,ease:2.6,s:30,d:3.5,lr:now,due:now+30*DAY,r:(cur?.r||0)+1,wCnt:cur?.wCnt||0,star:!!cur?.star,g:2};
 saveSrsOnly();closeModal(true);showToast("⚡ 已标为熟知记牢");
@@ -2867,6 +3036,7 @@ switchStudyMode(od[(od.indexOf(mode)+1)%od.length]);
 showToast("已切换为："+(MODE_META[mode]?.full||MODE_META.smart.full));
 }
 function switchStudyMode(md){
+if(studyBlocked())return;
 clearTimeout(window.__qzTimer);stopAudio();
 mode=md;safeSet("mode",md);
 if(Q[qi]&&(mode==="quiz"||resolveCardMode(Q[qi])==="quiz"))ensureQuizOpts(Q[qi]);
@@ -2897,6 +3067,7 @@ if(page==="home"||page==="stat")lastParentPage=page;
 go(p);
 }
 function go(p){
+if(studyBlocked())return;
 clearTimeout(window.__qzTimer);
 if(page==="commute"&&p!=="commute")stopCommute();
 stopAudio();
@@ -2990,6 +3161,7 @@ runCommuteLoop(runId);
 },Math.round(1350/rate));
 }
 function toggleCommutePlay(){
+if(studyBlocked())return;
 if(!commuteList.length)return;
 if(commutePlaying){
 stopCommute();render();
@@ -3001,6 +3173,7 @@ runCommuteLoop(commuteRunId);
 }
 }
 function commuteStepWord(delta){
+if(studyBlocked())return;
 if(!commuteList.length)return;
 commuteIdx=(commuteIdx+delta+commuteList.length)%commuteList.length;
 if(commutePlaying){
@@ -3012,13 +3185,14 @@ play(commuteList[commuteIdx].w);
 }
 }
 function commuteGrade(g){
+if(studyBlocked())return;
 const w=commuteList[commuteIdx];if(!w)return;
 const wasNew=!isLearnedState(S[w.w]);
-recordAttempt({day:today(),wordTier:w.t,wasNew,wasRev:!wasNew&&due(w.w)});
-S[w.w]=next(S[w.w],g);
-saveSrsOnly();
+const attempt={word:w.w,day:today(),wordTier:w.t,wasNew,wasRev:!wasNew&&due(w.w)};
+return submitAttempt(attempt,next(S[w.w],g),undefined,1,()=>{
 showToast(g===2?`✓ 已掌握：${w.w}`:`已标模糊：${w.w}`);
 commuteStepWord(1);
+});
 }
 
 // ==================== 易混双词对决 ====================
@@ -3090,6 +3264,7 @@ w._ans=w._opts.indexOf(w.m);
 function prepQuiz(list){if(Array.isArray(list))list.forEach(ensureQuizOpts)}
 
 function initStudyQueue(words){
+if(studyBlocked())return;
 if(!words||!words.length)return;
 clearTimeout(window.__qzTimer);stopAudio();touchActivity();
 Q=words.slice();qi=0;revealed=false;quizPick=-1;typed="";retryTyped="";checked=false;doneCnt=0;combo=0;maxCombo=0;hintLv=0;dictPeek=false;sessionWrong=[];sessionOutcomes=[];historyStack=[];relearnSet.clear();inlineGlossWord=null;
@@ -3143,6 +3318,7 @@ initStudyQueue(uniqW);
 showToast(`🎯 仅重练本轮 ${uniqW.length} 个错词`);
 }
 function resumeSession(){
+if(studyBlocked())return false;
 const sv=loadSavedSession();if(!sv){start(true);return}
 clearTimeout(window.__qzTimer);stopAudio();touchActivity();
 tier=sv.tier||tier;mode=sv.mode||mode;Q=sv.restored;qi=sv.qi||0;doneCnt=sv.doneCnt||0;combo=sv.combo||0;maxCombo=sv.maxCombo||0;sessionWrong=sv.sw||[];sessionOutcomes=sv.oc||[];
@@ -3163,6 +3339,7 @@ if(t.length)initStudyQueue(t);
 
 // 修复 #3：清晰分离「暂停稍后继续」与「结束本轮并小结」；0 进度退出清空残留会话
 function pauseStudy(){
+if(studyBlocked()){showToast("已暂停，未提交的操作仅在当前页面可重试");return}
 clearTimeout(window.__qzTimer);stopAudio();
 if(doneCnt>0&&qi<Q.length){
 const persisted=saveSession();
@@ -3176,6 +3353,7 @@ go("home");
 }
 }
 function endStudyWithSummary(){
+if(studyBlocked())return false;
 clearTimeout(window.__qzTimer);stopAudio();
 closeModal();
 if(doneCnt>0&&qi<Q.length){
@@ -3190,6 +3368,7 @@ go("home");
 }
 }
 function finishOrExitStudy(){
+if(studyBlocked())return false;
 clearTimeout(window.__qzTimer);stopAudio();
 if(doneCnt>0&&qi<Q.length){
 window.__modalReadonly=true;
@@ -3464,82 +3643,72 @@ showToast("下载失败，请检查网络后重试");
 
 // ==================== 评分、撤销与听写提示 ====================
 function starAndLapse(wKey){
-const cur=S[wKey];
-if(!cur||!cur.star)toggleStar(wKey);
-grade(0);
+if(Q[qi]?.w===wKey)grade(0,true);
 }
-function rememberAttempt(w,wasKilled){
-stopAudio();
-const curMode=resolveCardMode(w);
-const wasRelearn=relearnSet.has(w.w);
-const wasNew=!isLearnedState(S[w.w]);
-const wasRev=!wasRelearn&&!wasNew&&due(w.w);
+function grade(g,star=false){return rateStudy(g,false,star)}
+function killWord(){return rateStudy(2,true,false)}
+function rateStudy(g,wasKilled,star){
+if(studyBlocked()||page!=="study")return;
+clearTimeout(window.__qzTimer);touchActivity();
+const w=Q[qi];if(!w)return;
+const prev=S[w.w],wasRelearn=relearnSet.has(w.w),wasNew=!isLearnedState(prev);
 const attempt={
-day:today(),qi,word:w.w,wordTier:w.t,wasNew:!wasRelearn&&wasNew,wasRev,wasKilled,
-prevS:S[w.w]?Object.assign({},S[w.w]):null,prevCombo:combo,prevMaxCombo:maxCombo,
+day:today(),qi,word:w.w,wordTier:w.t,wasNew:!wasRelearn&&wasNew,wasRev:!wasRelearn&&!wasNew&&due(w.w),wasKilled,
+prevS:prev?{...prev}:null,prevCombo:combo,prevMaxCombo:maxCombo,
 swLen:sessionWrong.length,ocLen:sessionOutcomes.length,prevTyped:typed,prevHintLv:hintLv,
 prevQuizPick:quizPick,prevOpts:w._opts?w._opts.slice():null,prevAns:w._ans,
-prevRevealed:revealed,prevChecked:checked,prevCurMode:curMode,prevDictPeek:dictPeek,prevRelearn:wasRelearn
+prevRevealed:revealed,prevChecked:checked,prevCurMode:resolveCardMode(w),prevDictPeek:dictPeek,prevRelearn:wasRelearn
 };
-historyStack.push(attempt);
-recordAttempt(attempt);
-doneCnt++;
-return attempt;
-}
-function grade(g){
-clearTimeout(window.__qzTimer);touchActivity();
-if(page!=="study")return;
-const w=Q[qi];if(!w)return;
-const attempt=rememberAttempt(w,false);
-sessionOutcomes.push(g);
-if(!attempt.prevRelearn){
-S[w.w]=next(S[w.w],g);
-saveSrsOnly();
-}
+const now=Date.now();
+let state=wasKilled?{iv:30,e:2.6,ease:2.6,s:30,d:3.2,lr:now,due:now+30*DAY,r:(prev?.r||0)+1,wCnt:prev?.wCnt||0,star:!!prev?.star,g:2}
+  :wasRelearn?prev:next(prev,g,now);
+// 收藏与评分一起落盘，撤销评分仍保留用户主动添加的星标。
+if(star){state=starredCard(state);attempt.prevS=starredCard(prev)}
+const words=Q.map(x=>x.w),wrong=sessionWrong.map(x=>x.w),relearn=new Set(relearnSet);
 if(g===0){
-combo=0;sessionWrong.push(w);relearnSet.add(w.w);w._opts=null;
-// 撤销按后进先出移除此处插入的跟练，无需为每次评分保存整轮队列。
-attempt.insertedAt=Math.min(Q.length,qi+(attempt.prevRelearn?3:4));
+wrong.push(w.w);relearn.add(w.w);
+attempt.insertedAt=Math.min(Q.length,qi+(wasRelearn?3:4));
+words.splice(attempt.insertedAt,0,w.w);
+}else relearn.delete(w.w);
+const streak=g===0?0:combo+1,best=Math.max(maxCombo,streak);
+const session=sessionImage(words,qi+1,doneCnt+1,streak,best,wrong,[...sessionOutcomes,g],relearn);
+return submitAttempt(attempt,state??null,session,1,()=>{
+stopAudio();
+historyStack.push(attempt);sessionOutcomes.push(g);doneCnt++;
+relearnSet=relearn;combo=streak;maxCombo=best;
+if(g===0){
+sessionWrong.push(w);w._opts=null;
 Q.splice(attempt.insertedAt,0,w);
 cardBounce="bounce-bad";
-}else{
-relearnSet.delete(w.w);
-combo++;if(combo>maxCombo)maxCombo=combo;cardBounce="bounce-ok";
+}else if(!wasKilled){
+cardBounce="bounce-ok";
 if(combo===5)showToast("🔥 5 连击达成 · 手感火热！");
 else if(combo===10)showToast("🔥 10 连击达成 · 势如破竹！");
 else if(combo===20)showToast("🔥 20 连击超神 · 保持节奏！");
 }
-if(g===0)sfx("bad");else{sfx("ok");if(combo>0&&combo%5===0)sfx("combo")}
+if(wasKilled)showToast(`⚡ 已标熟斩词：${w.w}（30天内不再打扰）`);
+else if(g===0)sfx("bad");else{sfx("ok");if(combo>0&&combo%5===0)sfx("combo")}
 qi++;revealed=false;quizPick=-1;typed="";retryTyped="";checked=false;hintLv=0;dictPeek=false;inlineGlossWord=null;
 if(qi>=Q.length)sfx("done");
-saveSession();render();
+render();
 if(Q[qi]&&(CFG.auto||resolveCardMode(Q[qi])==="dict"))play(Q[qi].w);
-}
-function killWord(){
-clearTimeout(window.__qzTimer);touchActivity();
-if(page!=="study")return;
-const w=Q[qi];if(!w)return;
-rememberAttempt(w,true);
-sessionOutcomes.push(2);
-relearnSet.delete(w.w);
-S[w.w]={iv:30,e:2.6,ease:2.6,s:30,d:3.2,lr:Date.now(),due:Date.now()+30*DAY,r:(S[w.w]?.r||0)+1,wCnt:S[w.w]?.wCnt||0,star:!!S[w.w]?.star,g:2};
-combo++;if(combo>maxCombo)maxCombo=combo;saveSrsOnly();
-qi++;revealed=false;quizPick=-1;typed="";retryTyped="";checked=false;hintLv=0;dictPeek=false;inlineGlossWord=null;
-if(qi>=Q.length)sfx("done");
-saveSession();showToast(`⚡ 已标熟斩词：${w.w}（30天内不再打扰）`);render();
-if(Q[qi]&&(CFG.auto||resolveCardMode(Q[qi])==="dict"))play(Q[qi].w);
+});
 }
 function prevWord(){
+if(studyBlocked()||!historyStack.length)return;
 clearTimeout(window.__qzTimer);stopAudio();
-if(!historyStack.length)return;
-const ls=historyStack.pop();
-if(ls.prevS)S[ls.word]=ls.prevS;else delete S[ls.word];
-if(ls.prevRelearn)relearnSet.add(ls.word);else relearnSet.delete(ls.word);
+const ls=historyStack[historyStack.length-1];
+const words=Q.map(x=>x.w),relearn=new Set(relearnSet);
+if(ls.prevRelearn)relearn.add(ls.word);else relearn.delete(ls.word);
+if(ls.insertedAt!==undefined)words.splice(ls.insertedAt,1);
+const done=Math.max(0,doneCnt-1);
+const session=sessionImage(words,ls.qi,done,ls.prevCombo,ls.prevMaxCombo,
+  sessionWrong.slice(0,ls.swLen).map(x=>x.w),sessionOutcomes.slice(0,ls.ocLen),relearn);
+return submitAttempt(ls,ls.prevS,session,-1,()=>{
+historyStack.pop();relearnSet=relearn;
 if(ls.insertedAt!==undefined)Q.splice(ls.insertedAt,1);
-while(sessionWrong.length>ls.swLen)sessionWrong.pop();
-while(sessionOutcomes.length>ls.ocLen)sessionOutcomes.pop();
-qi=ls.qi;combo=ls.prevCombo;maxCombo=ls.prevMaxCombo;doneCnt=Math.max(0,doneCnt-1);
-recordAttempt(ls,-1);saveSrsOnly();
+sessionWrong.length=ls.swLen;sessionOutcomes.length=ls.ocLen;
+qi=ls.qi;combo=ls.prevCombo;maxCombo=ls.prevMaxCombo;doneCnt=done;
 const w=Q[qi];
 const curM=resolveCardMode(w);
 if(curM===ls.prevCurMode){
@@ -3552,7 +3721,8 @@ if(w&&curM==="quiz")ensureQuizOpts(w);
 revealed=false;checked=false;typed="";retryTyped="";hintLv=0;quizPick=-1;dictPeek=false;
 }
 inlineGlossWord=null;
-saveSession();render();showToast("↩ 已回退到上一词，FSRS 状态已回滚");
+render();showToast("↩ 已回退到上一词，FSRS 状态已回滚");
+});
 }
 function pick(i){
 const w=Q[qi];if(!w||revealed)return;
@@ -3676,6 +3846,7 @@ resetVisual();
 
 // 修复 #10：严格拦截 Ctrl/Cmd/Alt 修饰键，并新增 R/E/H/U///? 快捷键
 window.addEventListener("keydown",e=>{
+if(studyBlocked())return;
 const modalEl=document.getElementById("modal-root");
 if(modalEl&&modalEl.innerHTML.trim()){
 if(e.key==="Escape"){e.preventDefault();closeModal()}
@@ -3953,6 +4124,7 @@ return {ok:true,data:{srs:nextS,hist:nextH,cfg:nextCfg,tier:nextTier,mode:nextMo
 let pendingImport=null;
 function cancelImportP(){pendingImport=null;closeModal()}
 function confirmImportP(){
+if(studyBlocked())return false;
 if(!pendingImport){closeModal();return false}
 const p=pendingImport;
 pendingImport=null;
@@ -4072,6 +4244,7 @@ window.__modalReadonly=false;
 }
 window.closeModal=closeModal;
 window.handleAndroidBack=function(){
+if(studyBlocked())return "nav";
 try{
 const m=document.getElementById("modal-root");
 if(m&&m.innerHTML.trim()){closeModal();return "nav"}
@@ -4084,6 +4257,7 @@ if(page!=="home"){go("home");return "nav"}
 return "exit";
 };
 function confirmReset(){
+if(studyBlocked())return false;
 protectedCorruptKeys.clear();
 S={};H={};drillStats={ok:0,fuzzy:0,bad:0};drillRound={ok:0,fuzzy:0,bad:0};drillGradedInRound=0;
 Q=[];qi=0;doneCnt=0;combo=0;maxCombo=0;sessionWrong=[];sessionOutcomes=[];historyStack=[];relearnSet.clear();
@@ -4104,7 +4278,7 @@ if(page!=="study")render();
 setInterval(checkDay,60000);
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)checkDay()});
 window.addEventListener("resize",()=>{if(page==="list")onVScroll(true);else if(page==="wrong")onWScroll(true)});
-render();
+updateSaveBanner();render();
 if(webShell)startWebShell();
 if(storageRecovered)setTimeout(()=>showToast("检测到本地缓存异常，已自动保留损坏副本（可在偏好页导出抢救）"),400);
 </script>

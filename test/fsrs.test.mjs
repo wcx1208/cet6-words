@@ -1209,3 +1209,248 @@ test("Android 美音按原生索引规则与每个词唯一匹配，文件具有
   }
   assert.equal(expected.size, 0);
 });
+
+const logKey = "cet6_attempt";
+const snapshot = ctx => JSON.stringify(vm.runInContext(
+  "[S,H,qi,doneCnt,combo,maxCombo,Q.map(w=>w.w),sessionOutcomes,sessionWrong.map(w=>w.w),[...relearnSet],historyStack.length]", ctx));
+const restart = (env, options) => createFakeDom(Object.fromEntries(env.store), options);
+
+test("评分日志写入失败或静默丢写不跳题，重试只确认一次", () => {
+  for (const silent of [false, true]) {
+    const { ctx, store, elements } = createFakeDom();
+    ctx.start(true);
+    const before = snapshot(ctx);
+    const write = ctx.localStorage.setItem;
+    ctx.localStorage.setItem = (k, v) => {
+      if (k !== logKey) return write(k, v);
+      if (!silent) throw new Error("quota");
+    };
+    ctx.grade(2);
+    assert.equal(snapshot(ctx), before);
+    for (const k of [logKey, "hist", "srs", "cet6_sess"]) assert(!store.has(k));
+    assert.match(elements.get("save-fail-bar").innerHTML, /重试保存/);
+    ctx.killWord();
+    assert.equal(snapshot(ctx), before);
+    ctx.localStorage.setItem = write;
+    assert.equal(ctx.retryAttempt(), true);
+    const after = snapshot(ctx);
+    assert.equal(ctx.S.abandon.r, 1);
+    assert.equal(ctx.loadSavedSession().qi, 1);
+    assert.equal(ctx.retryAttempt(), false);
+    assert.equal(snapshot(ctx), after);
+  }
+});
+
+test("评级中断逐键回放，核心键写失败、冷启仍失败或同一日志重复回放均不重复调度", () => {
+  for (const key of ["srs", "hist", "cet6_sess"]) {
+    const env = createFakeDom();
+    const { ctx, store, setThrowOnSetKeys } = env;
+    ctx.start(true);
+    ctx.grade(0);
+    const before = snapshot(ctx);
+    setThrowOnSetKeys([key]);
+    ctx.grade(2);
+    const raw = store.get(logKey);
+    const log = JSON.parse(raw);
+    assert(log.id && log.baseId && !log.session.words);
+    assert.equal(log.word, "ability");
+    assert.equal(log.session.qi, 2);
+    assert.deepEqual(log.session.relearn, ["abandon"]);
+    assert.equal(snapshot(ctx), before);
+    ctx.grade(0);
+    ctx.prevWord();
+    ctx.killWord();
+    ctx.confirmReset();
+    ctx.save();
+    assert.equal(ctx.retryAttempt(), false);
+    assert.equal(store.get(logKey), raw);
+    assert.equal(snapshot(ctx), before);
+
+    const blocked = restart(env, { throwOnSetKeys: [key] });
+    assert.equal(blocked.ctx.saveFailed, true);
+    assert.match(blocked.elements.get("main").innerHTML, /暂停/);
+    blocked.ctx.start(true);
+    blocked.ctx.grade(2);
+    assert.equal(blocked.store.get(logKey), raw);
+    blocked.setThrowOnSetKeys([]);
+    assert.equal(blocked.ctx.retryAttempt(), true);
+    assert.equal(blocked.ctx.saveFailed, false);
+
+    const cold = restart(env);
+    const after = cold.ctx;
+    const day = new Date().toDateString();
+    assert.equal(after.H[day], 2);
+    assert.equal(after.todayNewCount("C"), 2);
+    assert.equal(after.S.ability.r, 1);
+    assert.equal(after.S.ability.lr, log.state.lr);
+    assert.equal(after.S.ability.due, log.state.due);
+    assert.equal(after.loadSavedSession().qi, 2);
+    assert.equal(after.loadSavedSession().rl.length, 1);
+    assert(!cold.store.has(logKey));
+    cold.store.set(logKey, raw);
+    const twice = restart(cold);
+    assert(!twice.store.has(logKey));
+    setThrowOnSetKeys([]);
+    assert.equal(ctx.retryAttempt(), true);
+    for (const k of ["srs", "hist", "cet6_sess"]) {
+      assert.equal(twice.store.get(k), store.get(k), key + " 重放 " + k);
+      assert.equal(blocked.store.get(k), store.get(k), key + " 冷启重试 " + k);
+    }
+    ctx.resumeSession();
+    ctx.grade(2);
+    assert.equal(ctx.S.abandon.r, 1, "跟练不能重复写 FSRS");
+    assert.equal(ctx.H[day], 3);
+    assert.equal(ctx.todayNewCount(), 2);
+    assert(!store.has("cet6_sess"));
+  }
+});
+
+test("斩词及跨日撤销中断保留栈与原日期，零进度删除会话也须校验", () => {
+  const env = createFakeDom();
+  const { ctx, store, setThrowOnSetKeys } = env;
+  ctx.start(true);
+  const initial = snapshot(ctx);
+  setThrowOnSetKeys(["hist"]);
+  ctx.killWord();
+  assert.equal(snapshot(ctx), initial);
+  const cold = restart(env);
+  assert.equal(cold.ctx.S.abandon.iv, 30);
+  assert.equal(cold.ctx.todayNewCount(), 1);
+  setThrowOnSetKeys([]);
+  ctx.retryAttempt();
+  ctx.Date = class extends Date { toDateString() { return "tomorrow"; } };
+  const graded = snapshot(ctx);
+  const remove = ctx.localStorage.removeItem;
+  ctx.localStorage.removeItem = k => { if (k !== "cet6_sess") remove(k); };
+  ctx.prevWord();
+  assert.equal(snapshot(ctx), graded);
+  const undo = JSON.parse(store.get(logKey));
+  assert.equal(undo.state, null);
+  assert.equal(undo.session, null);
+  assert(!("tomorrow" in undo.hist));
+  const restored = restart(env);
+  assert.equal(restored.ctx.S.abandon, undefined);
+  assert.equal(restored.ctx.todayNewCount(), 0);
+  assert.equal(restored.ctx.loadSavedSession(), null);
+  ctx.localStorage.removeItem = remove;
+  assert(ctx.retryAttempt());
+  assert.equal(snapshot(ctx), initial);
+  assert(!store.has(logKey));
+});
+
+test("最后一词清会话或清日志失败，冷启完成结算且不恢复旧卡", () => {
+  for (const key of ["cet6_sess", logKey]) {
+    const env = createFakeDom();
+    const { ctx, store, elements } = env;
+    ctx.start(true);
+    ctx.grade(2);
+    const before = snapshot(ctx);
+    const remove = ctx.localStorage.removeItem;
+    ctx.localStorage.removeItem = k => { if (k === key) throw new Error("remove"); remove(k); };
+    ctx.grade(2);
+    assert.equal(snapshot(ctx), before);
+    assert.doesNotMatch(elements.get("main").innerHTML, /本组训练完成/);
+    assert.equal(JSON.parse(store.get(logKey)).session, null);
+    const cold = restart(env);
+    assert(!cold.store.has(logKey));
+    assert.equal(cold.ctx.loadSavedSession(), null);
+    assert.equal(cold.ctx.S.ability.r, 1);
+    assert.equal(cold.ctx.todayNewCount(), 2);
+    ctx.localStorage.removeItem = remove;
+    assert(ctx.retryAttempt());
+    assert.match(elements.get("main").innerHTML, /本组训练完成/);
+    assert(!store.has(logKey));
+  }
+});
+
+test("随身听静默丢写被发现，保留已暂停的学习队列，复习次数仅加一", () => {
+  const old = { iv: 4, due: 1, r: 2, wCnt: 0 };
+  const env = createFakeDom({ srs: JSON.stringify({ absent: old }) });
+  const { ctx, store } = env;
+  ctx.start(true);
+  ctx.grade(2);
+  ctx.pauseStudy();
+  const paused = store.get("cet6_sess");
+  vm.runInContext('commuteList=[WORD_MAP.get("absent"),WORD_MAP.get("ability")];commuteIdx=0', ctx);
+  const write = ctx.localStorage.setItem;
+  ctx.localStorage.setItem = (k, v) => { if (k !== "hist") write(k, v); };
+  ctx.commuteGrade(2);
+  ctx.commuteGrade(1);
+  assert.equal(vm.runInContext("commuteIdx", ctx), 0);
+  assert.equal(ctx.S.absent.r, 2);
+  assert(!("session" in JSON.parse(store.get(logKey))));
+  const cold = restart(env);
+  assert.equal(cold.store.get("cet6_sess"), paused);
+  assert.equal(cold.ctx.todayRevCount("B"), 1);
+  assert.equal(cold.ctx.S.absent.r, 3);
+  ctx.localStorage.setItem = write;
+  assert(ctx.retryAttempt());
+  assert.equal(vm.runInContext("commuteIdx", ctx), 1);
+  assert.equal(ctx.todayRevCount("B"), 1);
+  assert.equal(store.get("cet6_sess"), paused);
+});
+
+test("损坏保护与无效日志均拒绝覆盖，单次日志不包含无关词条和历史", () => {
+  const protectedEnv = createFakeDom({ hist: "{bad" }, { throwOnSetKeys: ["*"] });
+  protectedEnv.setThrowOnSetKeys([]);
+  protectedEnv.ctx.start(true);
+  protectedEnv.ctx.grade(2);
+  assert.equal(protectedEnv.store.get("hist"), "{bad");
+  assert(!protectedEnv.store.has(logKey));
+  assert(!protectedEnv.store.has("srs"));
+  const env = createFakeDom({
+    hist: JSON.stringify({ priorDay: 80 }),
+    srs: JSON.stringify({ unrelated: { iv: 1, r: 2 } }),
+  });
+  env.ctx.start(true);
+  env.setThrowOnSetKeys(["srs"]);
+  env.ctx.grade(2);
+  const raw = env.store.get(logKey);
+  assert.doesNotMatch(raw, /priorDay|unrelated/);
+  const damaged = createFakeDom({ [logKey]: raw, srs: "{bad" });
+  assert.equal(damaged.store.get("srs"), "{bad");
+  assert.equal(damaged.store.get(logKey), raw);
+  const invalid = createFakeDom({ [logKey]: "{bad", hist: '{"priorDay":80}' });
+  assert.equal(invalid.ctx.retryAttempt(), false);
+  assert.equal(invalid.store.get(logKey), "{bad");
+  assert.equal(invalid.store.get("hist"), '{"priorDay":80}');
+});
+
+test("收藏重学及连续跟练中断时只插入一次，撤销能恢复上一个游标和跟练集合", () => {
+  const env = createFakeDom();
+  const { ctx, store, setThrowOnSetKeys } = env;
+  vm.runInContext('initStudyQueue([WORD_MAP.get("abandon")])', ctx);
+  setThrowOnSetKeys(["cet6_sess"]);
+  ctx.starAndLapse("abandon");
+  assert.equal(ctx.S.abandon, undefined);
+  const first = restart(env);
+  assert.equal(first.ctx.S.abandon.star, true);
+  assert.equal(first.ctx.S.abandon.wCnt, 1);
+  assert.equal(first.ctx.loadSavedSession().restored.length, 2);
+  setThrowOnSetKeys([]);
+  ctx.retryAttempt();
+
+  setThrowOnSetKeys(["hist"]);
+  ctx.grade(0);
+  const again = restart(env);
+  assert.equal(again.ctx.S.abandon.r, 1);
+  assert.equal(again.ctx.S.abandon.wCnt, 1);
+  assert.equal(again.ctx.loadSavedSession().restored.length, 3);
+  assert.equal(again.ctx.loadSavedSession().qi, 2);
+  setThrowOnSetKeys([]);
+  ctx.retryAttempt();
+  setThrowOnSetKeys(["cet6_sess"]);
+  ctx.prevWord();
+  assert.equal(vm.runInContext("qi", ctx), 2);
+  const undone = restart(env);
+  assert.equal(undone.ctx.loadSavedSession().qi, 1);
+  assert.equal(undone.ctx.loadSavedSession().restored.length, 2);
+  assert.deepEqual(Array.from(undone.ctx.loadSavedSession().rl), ["abandon"]);
+  setThrowOnSetKeys([]);
+  ctx.retryAttempt();
+  ctx.prevWord();
+  assert.equal(ctx.S.abandon.star, true);
+  assert.equal(ctx.S.abandon.r, 0);
+  assert.equal(ctx.todayNewCount(), 0);
+  assert(!store.has(logKey));
+});
