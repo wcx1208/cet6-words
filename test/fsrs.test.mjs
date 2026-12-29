@@ -96,6 +96,8 @@ function createFakeDom(initialStorage = {}, options = {}) {
       select() {},
       setSelectionRange() {},
       addEventListener() {},
+      appendChild() {},
+      removeChild() {},
       closest() { return null; },
     };
     return el;
@@ -116,13 +118,21 @@ function createFakeDom(initialStorage = {}, options = {}) {
   const bodyEl = makeEl("body");
   const listeners = new Map();
   const audioCreated = [];
+  const audioInstances = [];
 
   class FakeAudio {
     constructor(src) {
       this.src = src;
+      this.playbackRate = 1;
       audioCreated.push(src);
+      audioInstances.push(this);
     }
-    play() { return Promise.resolve(); }
+    play() {
+      if (typeof options.onAudioPlay === "function") {
+        return options.onAudioPlay(this);
+      }
+      return Promise.resolve();
+    }
     pause() {}
   }
 
@@ -176,7 +186,7 @@ function createFakeDom(initialStorage = {}, options = {}) {
     setInterval: () => 1,
     clearInterval: () => {},
     requestAnimationFrame: (fn) => { if (typeof fn === "function") fn(); return 1; },
-    navigator: { clipboard: null },
+    navigator: options.navigator || { clipboard: null },
     matchMedia: () => ({ matches: false, addEventListener() {} }),
     addEventListener(ev, fn) {
       if (!listeners.has("win:" + ev)) listeners.set("win:" + ev, []);
@@ -185,6 +195,8 @@ function createFakeDom(initialStorage = {}, options = {}) {
     removeEventListener() {},
     scrollTo: () => {},
     AndroidAudio: options.AndroidAudio || null,
+    speechSynthesis: options.speechSynthesis || undefined,
+    SpeechSynthesisUtterance: options.SpeechSynthesisUtterance || undefined,
   };
   sandbox.window = sandbox;
 
@@ -210,6 +222,8 @@ function createFakeDom(initialStorage = {}, options = {}) {
     docEl,
     bodyEl,
     audioCreated,
+    audioInstances,
+    listeners,
     setThrowOnSetKeys(keys) { throwOnSetKeys = new Set(keys); },
   };
 }
@@ -712,3 +726,472 @@ test("v3.8.2 版本一致性、首项异常快照保留与无遮挡样式检查"
   assert.doesNotMatch(env2.elements.get("main").innerHTML, /全部例句已离线/);
   assert.match(env2.elements.get("main").innerHTML, /id="pack-bar"[^>]*width:0%/);
 });
+
+test("Wave 3: docs/data.js 与 6,081 真人美音资产全量完整性回归检查", () => {
+  assert.equal(
+    [...dataRaw.matchAll(/[\u3000\u00a0\u2000-\u200f\u202f\u205f\ufeff]/g)].length,
+    0,
+    "docs/data.js must contain zero special Unicode spaces"
+  );
+
+  const { ctx } = createFakeDom({}, { fullWords: true });
+  const words = vm.runInContext("WORDS", ctx);
+  assert.equal(words.length, 6081);
+
+  const lowerSet = new Set();
+  const wordMap = new Map();
+  for (const w of words) {
+    const lw = w.w.toLowerCase();
+    lowerSet.add(lw);
+    wordMap.set(lw, w);
+  }
+  assert.equal(lowerSet.size, 6081, "All 6,081 headwords must be unique case-insensitively");
+
+  // [1531] Automatically -> automatically, [1961] mast clean sentence fixed
+  assert.equal(words[1531].w, "automatically");
+  assert.equal(words[1961].w, "mast");
+  assert.match(words[1961].ex, /sailor climbed to the top of the mast/i);
+  assert.doesNotMatch(words[1961].ex, /master/i);
+
+  const nsfwRe = /\b(Marc Dorcel|Abo|Zergling|Lays|Aigo|Vedio|Cavs|peckerwood)\b/i;
+  let badIpa = 0;
+  let brokenCf = 0;
+  let selfCf = 0;
+  let clozeMiss = 0;
+  for (const w of words) {
+    if (w.n) {
+      assert.equal(nsfwRe.test(w.n), false, `NSFW/garbage regression in ${w.w}: ${w.n}`);
+    }
+    if (w.i && /[':,]|ɒ[:ː]/.test(w.i)) {
+      badIpa++;
+    }
+    if (Array.isArray(w.cf)) {
+      for (const [cw] of w.cf) {
+        const clw = String(cw).toLowerCase();
+        if (!wordMap.has(clw)) brokenCf++;
+        if (clw === w.w.toLowerCase()) selfCf++;
+      }
+    }
+    if (w.ex) {
+      const clozeHtml = ctx.makeCloze(w.ex, w.w, false);
+      if (!clozeHtml.includes("cloze-blank")) clozeMiss++;
+    }
+  }
+  assert.equal(badIpa, 0, "Zero ASCII IPA apostrophe/colon/comma or invalid ɒ: allowed");
+  assert.equal(brokenCf, 0, "Zero broken cf references allowed");
+  assert.equal(selfCf, 0, "Zero self cf references allowed");
+  assert.equal(clozeMiss, 0, "100% makeCloze match required across all example sentences");
+
+  // Audio asset 1-to-1 check with MainActivity.kt audioKey contract
+  const audioDir = path.resolve(__dirname, "../app/src/main/assets/audio/us");
+  const mp3Files = fs.readdirSync(audioDir).filter((f) => f.endsWith(".mp3"));
+  assert.equal(mp3Files.length, 6081);
+  assert.equal(mp3Files.includes("core.mp3"), true);
+  assert.equal(mp3Files.includes("automatically.mp3"), true);
+  assert.equal(mp3Files.includes("CORE.mp3"), false);
+  assert.equal(mp3Files.includes("Automatically.mp3"), false);
+
+  const audioKey = (s) =>
+    String(s).trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+  const mp3KeySet = new Set(mp3Files.map((f) => audioKey(f.slice(0, -4))));
+  assert.equal(mp3KeySet.size, 6081);
+  for (const w of words) {
+    assert.equal(mp3KeySet.has(audioKey(w.w)), true, `Missing MP3 for headword: ${w.w}`);
+  }
+});
+
+test("Wave 3: parseNote() 全量 6,081 词结构化解析无泄露且 w.col 精确去重", () => {
+  const { ctx } = createFakeDom({}, { fullWords: true });
+  const words = vm.runInContext("WORDS", ctx);
+  const byW = new Map(words.map((w) => [w.w, w]));
+
+  let leakedJin = 0;
+  let leakedPhrase = 0;
+  const dupPrefixWords = [];
+  let polyCount = 0;
+  let synCount = 0;
+  let rootCount = 0;
+
+  for (const w of words) {
+    const pn = ctx.parseNote(w);
+    if (pn.cols.some((c) => /近[:：]/.test(c)) || /近[:：]/.test(pn.root)) leakedJin++;
+    if (pn.cols.some((c) => /^短语[:：]/.test(c)) || /短语[:：]/.test(pn.root)) leakedPhrase++;
+    if (pn.poly) polyCount++;
+    if (pn.syns.length) synCount++;
+    if (pn.root) rootCount++;
+    if (pn.cols.length > 1) {
+      const enHeads = pn.cols
+        .map((c) => c.split(/[\u4e00-\u9fff—–]/)[0].trim().toLowerCase())
+        .filter(Boolean);
+      if (new Set(enHeads).size < enHeads.length) {
+        dupPrefixWords.push(`${w.w}: ${JSON.stringify(pn.cols)}`);
+      }
+    }
+  }
+  assert.equal(leakedJin, 0, "Zero 近: tag leaked into cols or root");
+  assert.equal(leakedPhrase, 0, "Zero 短语: prefix leaked into cols or root");
+  assert.ok(synCount > 1000 && rootCount > 500 && polyCount > 0, "syns/root/poly buckets populated");
+
+  // attribute & coincide w.col deduplication
+  const attrNote = ctx.parseNote(byW.get("attribute"));
+  assert.equal(attrNote.cols.length, 1);
+  assert.match(attrNote.cols[0], /attribute A to B/);
+  assert.match(attrNote.root, /tribute/);
+
+  const coinNote = ctx.parseNote(byW.get("coincide"));
+  assert.equal(coinNote.cols.length, 1, `coincide cols must dedup w.col and w.n: ${JSON.stringify(coinNote.cols)}`);
+  assert.match(coinNote.cols[0], /coincide with/);
+  assert.match(coinNote.root, /cide/);
+
+  assert.deepEqual(dupPrefixWords, [], `Duplicate English collocation heads found:\n${dupPrefixWords.join("\n")}`);
+
+  const autoNote = ctx.parseNote(byW.get("automatically"));
+  assert.deepEqual(Array.from(autoNote.syns), ["voluntarily", "mechanically"]);
+  assert.equal(autoNote.cols.length, 0);
+
+  // Polysemy arrow parsing
+  const syntheticPoly = { w: "sample", m: "v. 抽样", n: "核心义 -> 延伸义 · 记: sam + ple" };
+  const pSyn = ctx.parseNote(syntheticPoly);
+  assert.equal(pSyn.poly, "核心义 → 延伸义");
+  assert.equal(pSyn.root, "sam + ple");
+});
+
+test("Wave 3: Automatically->automatically 迁移与高成熟度卡片 killWord()/markWordMastered() 绝不降级", () => {
+  const now = Date.now();
+  const env = createFakeDom({
+    srs: JSON.stringify({
+      Automatically: { iv: 12, s: 12.5, d: 4.2, e: 2.4, ease: 2.4, due: now + 10 * 86400000, r: 4, wCnt: 0, star: true, g: 2 },
+      abandon: { iv: 90, s: 90, d: 2.8, e: 2.6, ease: 2.6, due: now + 90 * 86400000, r: 9, wCnt: 0, star: false, g: 2 },
+      ability: { iv: 90, s: 90, d: 2.5, e: 2.7, ease: 2.7, due: now + 90 * 86400000, r: 10, wCnt: 0, star: true, g: 2 },
+    }),
+    notes: JSON.stringify({
+      Automatically: "自动地，注意 -ically 拼写",
+    }),
+  });
+  const { ctx, store } = env;
+
+  // Automatically migrated in both S and NOTES
+  assert.equal(ctx.S.Automatically, undefined);
+  assert.equal(ctx.S.automatically.iv, 12);
+  assert.equal(ctx.S.automatically.star, true);
+  assert.equal(ctx.NOTES.Automatically, undefined);
+  assert.equal(ctx.NOTES.automatically, "自动地，注意 -ically 拼写");
+  assert.equal(JSON.parse(store.get("srs")).Automatically, undefined);
+  assert.equal(JSON.parse(store.get("notes")).automatically, "自动地，注意 -ically 拼写");
+
+  // Non-degrading killWord() on mature card (s=90, iv=90)
+  ctx.setMode("card");
+  ctx.initStudyQueue([vm.runInContext("WORDS[0]", ctx)]);
+  ctx.killWord();
+  assert.ok(ctx.S.abandon.s >= 90, `killWord degraded stability from 90 to ${ctx.S.abandon.s}`);
+  assert.ok(ctx.S.abandon.iv >= 90, `killWord degraded iv from 90 to ${ctx.S.abandon.iv}`);
+  assert.ok(ctx.S.abandon.d <= 2.8, `killWord worsened difficulty from 2.8 to ${ctx.S.abandon.d}`);
+
+  // Non-degrading markWordMastered() on mature card (s=90, iv=90)
+  ctx.markWordMastered("ability");
+  assert.ok(ctx.S.ability.s >= 90, `markWordMastered degraded stability from 90 to ${ctx.S.ability.s}`);
+  assert.ok(ctx.S.ability.iv >= 90, `markWordMastered degraded iv from 90 to ${ctx.S.ability.iv}`);
+  assert.ok(ctx.S.ability.d <= 2.5, `markWordMastered worsened difficulty from 2.5 to ${ctx.S.ability.d}`);
+  assert.equal(ctx.S.ability.star, true);
+});
+
+test("Wave 3: 4档 FSRS Study、listen 盲听模式、CFG 新字段白名单与 NOTES/TPROG 原子导入/回滚/重置", () => {
+  const { ctx, elements, store } = createFakeDom();
+
+  // 1) 4-grade FSRS Study (0/1/2/3)
+  ctx.setMode("card");
+  ctx.start(true);
+  ctx.reveal();
+  const studyHtml = elements.get("main").innerHTML;
+  assert.match(studyHtml, /grade-bar g4/);
+  assert.match(studyHtml, /g-easy/);
+  assert.match(studyHtml, /grade\(0\)/);
+  assert.match(studyHtml, /grade\(1\)/);
+  assert.match(studyHtml, /grade\(2\)/);
+  assert.match(studyHtml, /grade\(3\)/);
+
+  // Grade 3 (Easy) on first new card -> iv === 7
+  const firstW = vm.runInContext("Q[0].w", ctx);
+  ctx.grade(3);
+  assert.equal(ctx.S[firstW].iv, 7);
+
+  // 2) listen blind mode hides headword before reveal, shows 4 grades after reveal
+  ctx.switchStudyMode("listen");
+  const listenFront = elements.get("main").innerHTML;
+  assert.match(listenFront, /dict-wave-btn/);
+  assert.doesNotMatch(listenFront, /class="w-main"/);
+  ctx.reveal();
+  const listenRev = elements.get("main").innerHTML;
+  assert.match(listenRev, /class="w-main"/);
+  assert.match(listenRev, /grade-bar g4/);
+
+  // 3) CFG_WHITELIST includes audioRate, enFirst, immEx & validateImportPayload checks them
+  const whitelist = vm.runInContext("CFG_WHITELIST", ctx);
+  assert.equal(whitelist.has("audioRate"), true);
+  assert.equal(whitelist.has("enFirst"), true);
+  assert.equal(whitelist.has("immEx"), true);
+
+  const valRes = ctx.validateImportPayload({
+    srs: { abandon: { iv: 5, s: 5, d: 4.5, r: 2, wCnt: 0, star: true, g: 2, due: 1700000000000 } },
+    cfg: { audioRate: 1.2, enFirst: true, immEx: false },
+    notes: { abandon: "  个人助记内容  " },
+    tprog: { "0": 2, "26": 1 },
+  });
+  assert.equal(valRes.ok, true);
+  assert.equal(valRes.data.cfg.audioRate, 1.2);
+  assert.equal(valRes.data.cfg.enFirst, true);
+  assert.equal(valRes.data.cfg.immEx, false);
+  assert.equal(valRes.data.notes.abandon, "个人助记内容");
+  assert.deepEqual(JSON.parse(JSON.stringify(valRes.data.tprog)), { "0": 2, "26": 1 });
+
+  // 4) Reject malformed / prototype-pollution notes & tprog payloads
+  const badNoteTprogPayloads = [
+    '{"srs":{},"notes":{"__proto__":"evil"}}',
+    '{"srs":{},"notes":{"constructor":"evil"}}',
+    JSON.stringify({ srs: {}, notes: { abandon: 12345 } }),
+    JSON.stringify({ srs: {}, notes: { abandon: "x".repeat(501) } }),
+    JSON.stringify({ srs: {}, notes: ["not-an-object"] }),
+    '{"srs":{},"tprog":{"__proto__":2}}',
+    JSON.stringify({ srs: {}, tprog: { badKey: 2 } }),
+    JSON.stringify({ srs: {}, tprog: { "0": 5 } }),
+    JSON.stringify({ srs: {}, tprog: { "0": -1 } }),
+    JSON.stringify({ srs: {}, tprog: [1, 2] }),
+  ];
+  for (const bp of badNoteTprogPayloads) {
+    assert.equal(ctx.importP(bp), false, `Must reject bad notes/tprog payload: ${bp.slice(0, 80)}`);
+  }
+
+  // 5) Atomic import rollback when notes or tprog storage write fails
+  const fullPayload = JSON.stringify({
+    srs: { ability: { iv: 15, s: 15, d: 4, due: 1700500000000, r: 4, wCnt: 0, star: false, g: 2 } },
+    hist: { "Tue Nov 11 2026": 30 },
+    cfg: { daily: 35, audioRate: 0.75, enFirst: true, immEx: false },
+    notes: { ability: "new imported note" },
+    tprog: { "1": 2, "26": 2 },
+  });
+  for (const failKey of ["notes", "tprog"]) {
+    const rbEnv = createFakeDom({
+      srs: JSON.stringify({ abandon: { iv: 4, s: 4, d: 5, due: 1700000000000, r: 2, wCnt: 0, star: false, g: 2 } }),
+      notes: JSON.stringify({ abandon: "original note" }),
+      tprog: JSON.stringify({ "0": 1 }),
+    });
+    rbEnv.setThrowOnSetKeys([failKey]);
+    assert.equal(rbEnv.ctx.importP(fullPayload), true);
+    assert.equal(rbEnv.ctx.confirmImportP(), false, `Must rollback when ${failKey} fails`);
+    assert.equal(rbEnv.ctx.S.abandon.iv, 4);
+    assert.equal(rbEnv.ctx.S.ability, undefined);
+    assert.equal(rbEnv.ctx.NOTES.abandon, "original note");
+    assert.equal(rbEnv.ctx.NOTES.ability, undefined);
+    assert.equal(rbEnv.ctx.TPROG["0"], 1);
+    assert.equal(rbEnv.ctx.TPROG["26"], undefined);
+    assert.equal(JSON.parse(rbEnv.store.get("notes")).abandon, "original note");
+    assert.equal(JSON.parse(rbEnv.store.get("tprog"))["0"], 1);
+  }
+
+  // 6) Successful atomic import commits NOTES & TPROG, and confirmReset() clears both
+  assert.equal(ctx.importP(fullPayload), true);
+  assert.equal(ctx.confirmImportP(), true);
+  assert.equal(ctx.CFG.audioRate, 0.75);
+  assert.equal(ctx.CFG.enFirst, true);
+  assert.equal(ctx.CFG.immEx, false);
+  assert.equal(ctx.NOTES.ability, "new imported note");
+  assert.equal(ctx.TPROG["26"], 2);
+  assert.equal(JSON.parse(store.get("notes")).ability, "new imported note");
+  assert.equal(JSON.parse(store.get("tprog"))["26"], 2);
+
+  ctx.confirmReset();
+  assert.deepEqual(JSON.parse(JSON.stringify(ctx.NOTES)), {});
+  assert.deepEqual(JSON.parse(JSON.stringify(ctx.TPROG)), {});
+  assert.deepEqual(JSON.parse(store.get("notes") || "{}"), {});
+  assert.deepEqual(JSON.parse(store.get("tprog") || "{}"), {});
+});
+
+test("Wave 3: 音频引擎优先级(Youdao->Baidu->离线TTS)、NotAllowedError 拦截与 Android Bridge 全链路", async () => {
+  // 1) Web word audio priority: Youdao type=2 -> Baidu -> speechSynthesis
+  const spokenWeb = [];
+  class FakeUtterance {
+    constructor(text) {
+      this.text = text;
+      this.lang = "";
+      this.rate = 1;
+    }
+  }
+  const fakeSpeech = {
+    cancel() {},
+    getVoices() { return [{ lang: "en-US", name: "US Voice" }]; },
+    speak(u) { spokenWeb.push({ text: u.text, lang: u.lang, rate: u.rate }); },
+  };
+  const webEnv = createFakeDom({}, {
+    speechSynthesis: fakeSpeech,
+    SpeechSynthesisUtterance: FakeUtterance,
+  });
+  webEnv.ctx.setAudioRate(1.2);
+  webEnv.ctx.play("abandon");
+  assert.equal(webEnv.audioCreated.length, 1);
+  assert.match(webEnv.audioCreated[0], /^https:\/\/dict\.youdao\.com\/dictvoice\?type=2&audio=abandon$/);
+  assert.equal(webEnv.audioInstances[0].playbackRate, 1.2);
+
+  // Trigger Youdao error -> falls back to Baidu TTS
+  webEnv.audioInstances[0].onerror();
+  assert.equal(webEnv.audioCreated.length, 2);
+  assert.match(webEnv.audioCreated[1], /^https:\/\/fanyi\.baidu\.com\/gettts\?lan=en&text=abandon/);
+  assert.equal(webEnv.audioInstances[1].playbackRate, 1.2);
+
+  // Trigger Baidu error -> falls back to browser speechSynthesis
+  webEnv.audioInstances[1].onerror();
+  assert.equal(spokenWeb.length, 1);
+  assert.equal(spokenWeb[0].text, "abandon");
+  assert.equal(spokenWeb[0].lang, "en-US");
+  assert.equal(spokenWeb[0].rate, 1.2);
+
+  // Offline mode in Web -> skips network Audio(), goes straight to speechSynthesis
+  webEnv.ctx.CFG.onlineAudio = false;
+  webEnv.ctx.play("ability");
+  assert.equal(webEnv.audioCreated.length, 2, "Offline mode must not create network Audio");
+  assert.equal(spokenWeb.length, 2);
+  assert.equal(spokenWeb[1].text, "ability");
+
+  // 2) NotAllowedError guard: must NOT fall back to Baidu or offline TTS
+  const spokenGuard = [];
+  const guardEnv = createFakeDom({}, {
+    speechSynthesis: {
+      cancel() {},
+      getVoices() { return []; },
+      speak(u) { spokenGuard.push(u.text); },
+    },
+    SpeechSynthesisUtterance: FakeUtterance,
+    onAudioPlay() {
+      const err = new Error("Autoplay blocked");
+      err.name = "NotAllowedError";
+      return Promise.reject(err);
+    },
+  });
+  guardEnv.ctx.play("abandon");
+  await new Promise((r) => setImmediate(r));
+  assert.equal(guardEnv.audioCreated.length, 1, "NotAllowedError must not trigger Baidu fallback");
+  assert.equal(spokenGuard.length, 0, "NotAllowedError must not trigger offline TTS");
+
+  // 3) AndroidAudio bridge: speakTts, setPlaybackRate, setSystemBarLightIcons, haptic, copyText, shareText
+  const bridgeCalls = {
+    speakTts: [],
+    rates: [],
+    sysBars: [],
+    haptics: [],
+    copied: [],
+    shared: [],
+  };
+  const mockAndroid = {
+    play: () => false,
+    stop: () => {},
+    setDark: () => {},
+    setOnlineAudio: () => {},
+    sentencePlay: () => false,
+    cacheSentence: () => {},
+    packCount: () => 0,
+    packReady: () => false,
+    downloadPack: () => {},
+    downloadPackWithCount: () => {},
+    packStatus: () => JSON.stringify({ state: "idle", percent: 0, unzip: 0, count: 0, ready: false, error: "" }),
+    speakTts: (text, rate) => { bridgeCalls.speakTts.push([text, rate]); return true; },
+    setPlaybackRate: (r) => { bridgeCalls.rates.push(r); },
+    setSystemBarLightIcons: (s, n) => { bridgeCalls.sysBars.push([s, n]); },
+    haptic: (k) => { bridgeCalls.haptics.push(k); },
+    copyText: (t) => { bridgeCalls.copied.push(t); return true; },
+    shareText: (title, text) => { bridgeCalls.shared.push([title, text]); },
+  };
+  const nativeEnv = createFakeDom({
+    cfg: JSON.stringify({ onlineAudio: false, audioRate: 0.75, theme: "light", wall: "none" }),
+  }, { AndroidAudio: mockAndroid });
+
+  // Initial sync synced rate=0.75 and light system bar icons (false, false)
+  assert.ok(bridgeCalls.rates.includes(0.75));
+  assert.deepEqual(bridgeCalls.sysBars[bridgeCalls.sysBars.length - 1], [false, false]);
+
+  // Offline play routes to AndroidAudio.speakTts without network Audio
+  nativeEnv.ctx.play("abandon");
+  assert.equal(nativeEnv.audioCreated.length, 0);
+  assert.deepEqual(bridgeCalls.speakTts[0], ["abandon", 0.75]);
+
+  // setAudioRate syncs to native
+  nativeEnv.ctx.setAudioRate(1.2);
+  assert.equal(bridgeCalls.rates[bridgeCalls.rates.length - 1], 1.2);
+
+  // Dark wallpaper 'night' on light theme switches system bars to light icons (true, true); 'mint' switches back to (false, false)
+  nativeEnv.ctx.setWall("night");
+  assert.deepEqual(bridgeCalls.sysBars[bridgeCalls.sysBars.length - 1], [true, true]);
+  nativeEnv.ctx.setWall("mint");
+  assert.deepEqual(bridgeCalls.sysBars[bridgeCalls.sysBars.length - 1], [false, false]);
+  nativeEnv.ctx.applyTheme("dark");
+  assert.deepEqual(bridgeCalls.sysBars[bridgeCalls.sysBars.length - 1], [true, true]);
+
+  // haptic triggered by reveal / grade / toggleStar
+  nativeEnv.ctx.setMode("card");
+  nativeEnv.ctx.start(true);
+  nativeEnv.ctx.reveal();
+  nativeEnv.ctx.grade(2);
+  nativeEnv.ctx.toggleStar("abandon");
+  assert.ok(bridgeCalls.haptics.includes("light"));
+  assert.ok(bridgeCalls.haptics.includes("ok"));
+
+  // copyText & shareReportNative prefer AndroidAudio bridge
+  let copyOk = false;
+  nativeEnv.ctx.copyText("hello cet6", () => { copyOk = true; }, () => {});
+  assert.equal(copyOk, true);
+  assert.equal(bridgeCalls.copied[0], "hello cet6");
+  nativeEnv.ctx.shareReportNative();
+  assert.equal(bridgeCalls.shared.length, 1);
+  assert.match(bridgeCalls.shared[0][1], /我的六级600分备考打卡/);
+});
+
+test("Wave 3: TRANSLATION_DRILLS (30题+kw+#27 historical legends) 与 TPROG 持久化", () => {
+  const { ctx, store } = createFakeDom();
+  const drills = vm.runInContext("TRANSLATION_DRILLS", ctx);
+  assert.equal(drills.length, 30);
+  assert.match(drills[26].en, /historical legends/);
+  assert.ok(drills[26].kw.includes("historical legends"));
+
+  for (let i = 0; i < drills.length; i++) {
+    const d = drills[i];
+    assert.ok(Array.isArray(d.kw) && d.kw.length >= 3, `Drill #${i + 1} must have >=3 keywords`);
+    const ev = ctx.evalTransDraft(d.en, d.kw);
+    assert.equal(ev.pct, 100, `Drill #${i + 1} reference en must hit 100% of its own kw`);
+  }
+
+  // TPROG persistence across drillGrade(2) and drillGrade(1)
+  ctx.go("trans");
+  const idx0 = vm.runInContext("drillOrder[drillIdx % drillOrder.length]", ctx);
+  ctx.drillGrade(2);
+  assert.equal(ctx.TPROG[String(idx0)], 2);
+  assert.equal(JSON.parse(store.get("tprog"))[String(idx0)], 2);
+
+  const idx1 = vm.runInContext("drillOrder[drillIdx % drillOrder.length]", ctx);
+  ctx.drillGrade(1);
+  assert.equal(ctx.TPROG[String(idx1)], 1);
+  assert.equal(JSON.parse(store.get("tprog"))[String(idx1)], 1);
+});
+
+test("Wave 3: MainActivity.kt 原生桥接与音频/系统栏静态契约检查", () => {
+  const ktPath = path.resolve(__dirname, "../app/src/main/java/com/wcx/mywords/MainActivity.kt");
+  const ktRaw = fs.readFileSync(ktPath, "utf8");
+  const requiredTokens = [
+    "AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK",
+    "AUDIOFOCUS_LOSS_TRANSIENT",
+    "TextToSpeech",
+    "fun speakTts(",
+    "fun setPlaybackRate(",
+    "fun setSystemBarLightIcons(",
+    "fun haptic(",
+    "fun copyText(",
+    "fun shareText(",
+    'const val PACK_VERSION = "v3.8.2"',
+  ];
+  for (const tok of requiredTokens) {
+    assert.ok(ktRaw.includes(tok), `MainActivity.kt missing required contract: ${tok}`);
+  }
+  assert.equal(
+    [...ktRaw.matchAll(/[\u3000\u00a0\u2000-\u200f\u202f\u205f\ufeff]/g)].length,
+    0,
+    "MainActivity.kt must contain zero special Unicode spaces"
+  );
+});
+

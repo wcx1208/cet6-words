@@ -2,16 +2,28 @@ package com.wcx.mywords
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color
-import android.net.Uri
+import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
+import android.media.PlaybackParams
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Looper
+import android.os.SystemClock
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import android.view.HapticFeedbackConstants
 import android.view.View
+import android.view.WindowInsets
 import android.view.WindowInsetsController
+import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
@@ -19,6 +31,7 @@ import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Toast
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -27,30 +40,47 @@ import java.net.URL
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import kotlin.math.roundToInt
 
 /**
  * 安卓外壳：内嵌与网页版完全同源的 index.html + data.js（assets/web），
- * 发音优先使用 APK 内置的 6090 条真人美音（assets/audio/us），
- * 找不到才退回在线有道，最后用系统 TTS。全部离线可用。
+ * 发音优先使用 APK 内置的 6081 条真人美音（assets/audio/us），
+ * 例句优先播放离线缓存包，找不到才按开关走在线接口或内置系统 TextToSpeech。全部离线可用。
  */
 class MainActivity : Activity() {
 
     private lateinit var web: WebView
     private var player: MediaPlayer? = null
 
-    /** 小写词 -> 实际音频文件名（去扩展名），兼容 37 个首字母大写的文件 */
+    /** 小写词 -> 实际音频文件名（去扩展名），兼容文件名大小写差异 */
     private val audioMap = ConcurrentHashMap<String, String>(8192)
+    private val audioIndexLatch = CountDownLatch(1)
 
     /** 单线程串行后台池：音频索引、例句缓存、语音包下载共用，替代裸 Thread */
     private val bg = Executors.newSingleThreadExecutor()
 
-    /** 音频焦点（API 26+）：播放时独占焦点，失去焦点时自动暂停避免混音 */
+    /** 播放倍速（0.6f ~ 1.5f），与前端 CFG.audioRate 同步 */
+    @Volatile private var playbackRate: Float = 1.0f
+
+    /** 内置离线系统 TTS（en-US）：兜底离线例句 / 翻译特训 / 名言朗读 */
+    private var tts: TextToSpeech? = null
+    @Volatile private var ttsReady = false
+    @Volatile private var ttsInitStarted = false
+    @Volatile private var ttsFailed = false
+    @Volatile private var pendingTtsText: String? = null
+    @Volatile private var pendingTtsRate: Float = 1.0f
+    private val ttsUtteranceSeq = AtomicLong(0)
+    @Volatile private var activeTtsUtteranceId: String? = null
+
+    /** 音频焦点（API 26+）：朗读时短暂压低背景音乐，失去焦点时自动暂停避免混音 */
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
         if (change == AudioManager.AUDIOFOCUS_LOSS ||
             change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT ||
@@ -58,27 +88,50 @@ class MainActivity : Activity() {
         ) {
             runOnUiThread {
                 runCatching { if (player?.isPlaying == true) player?.pause() }
+                if (change != AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) {
+                    activeTtsUtteranceId = null
+                    runCatching { tts?.stop() }
+                }
                 if (change == AudioManager.AUDIOFOCUS_LOSS) abandonAudioFocus()
             }
         }
     }
     private var focusReq: AudioFocusRequest? = null
 
+    /** Edge-to-edge 安全区（CSS px）与系统栏状态 */
+    @Volatile private var safeTopPx = 0
+    @Volatile private var safeBottomPx = 0
+    @Volatile private var pageLoaded = false
+    private var currentLightStatusIcons = false
+    private var currentLightNavIcons = false
+    private var lastBackPressMs = 0L
+
     /** 旧版进度迁移脚本，只在首次启动执行一次 */
     private var migrateScript: String? = null
 
-    /** 网页 <input type=file> 的回调（选壁纸） */
+    /** 网页 <input type=file> 的回调（支持相册壁纸与 JSON 备份导入） */
     private var fileCallback: ValueCallback<Array<Uri>>? = null
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // 音频索引移到后台线程：6090 个文件名的主线程扫描会拖慢冷启动
+        // 音频索引移到后台线程：6081 个文件名的主线程扫描会拖慢冷启动
         bg.execute { indexAudio() }
 
-        web = WebView(this)
+        val initialDark = getInitialDark()
+        setupEdgeToEdge()
+
+        web = WebView(this).apply {
+            overScrollMode = View.OVER_SCROLL_NEVER
+            isVerticalScrollBarEnabled = false
+            isHorizontalScrollBarEnabled = false
+            setBackgroundColor(if (initialDark) BG_DARK else BG_LIGHT)
+        }
+        window.decorView.setBackgroundColor(if (initialDark) BG_DARK else BG_LIGHT)
         setContentView(web)
+
+        attachSafeAreaListener()
 
         with(web.settings) {
             javaScriptEnabled = true
@@ -98,11 +151,12 @@ class MainActivity : Activity() {
                 forceDark = WebSettings.FORCE_DARK_OFF
             }
         }
-        web.setBackgroundColor(BG_LIGHT)
         web.addJavascriptInterface(Bridge(), "AndroidAudio")
         web.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
+                pageLoaded = true
+                injectSafeAreaInsets()
                 // 首次启动：把旧版（≤v2.9 Compose 版）的学习进度搬进网页存储，仅在实际迁移成功时重载一次
                 migrateScript?.let { js ->
                     migrateScript = null
@@ -124,7 +178,7 @@ class MainActivity : Activity() {
                 return true
             }
         }
-        // 相册选壁纸：网页里的 <input type="file"> 需要原生接管，否则点击无反应
+        // 文件选择：同时支持壁纸图片（image/*）与学习进度备份（.json / application/json）
         web.webChromeClient = object : WebChromeClient() {
             override fun onShowFileChooser(
                 webView: WebView?,
@@ -134,11 +188,34 @@ class MainActivity : Activity() {
                 fileCallback?.onReceiveValue(null)
                 fileCallback = callback
                 return try {
+                    val accepts = params?.acceptTypes?.filter { it.isNotBlank() }.orEmpty()
+                    val wantsJson = accepts.any {
+                        val low = it.lowercase(Locale.US)
+                        low.contains("json") || low == ".txt" || low.startsWith("text/")
+                    }
+                    val wantsImage = !wantsJson && (accepts.isEmpty() || accepts.any {
+                        it.lowercase(Locale.US).startsWith("image/")
+                    })
                     val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
                         addCategory(Intent.CATEGORY_OPENABLE)
-                        type = "image/*"
+                        if (wantsJson) {
+                            type = "*/*"
+                            putExtra(
+                                Intent.EXTRA_MIME_TYPES,
+                                arrayOf("application/json", "text/plain", "application/octet-stream")
+                            )
+                        } else if (wantsImage) {
+                            type = "image/*"
+                        } else {
+                            type = "*/*"
+                        }
                     }
-                    startActivityForResult(Intent.createChooser(intent, "选择壁纸"), REQ_PICK_IMAGE)
+                    val title = when {
+                        wantsJson -> "选择备份文件"
+                        wantsImage -> "选择壁纸"
+                        else -> "选择文件"
+                    }
+                    startActivityForResult(Intent.createChooser(intent, title), REQ_PICK_FILE)
                     true
                 } catch (e: Exception) {
                     fileCallback = null
@@ -148,8 +225,10 @@ class MainActivity : Activity() {
         }
 
         migrateScript = buildMigrationScript()
+        applySystemBars(initialDark, persist = false)
         web.loadUrl("file:///android_asset/web/index.html")
-        applySystemBars(false)
+        // 延迟轻预热离线 TTS，避免拖慢冷启动首帧
+        web.postDelayed({ ensureTtsInit() }, 1500L)
     }
 
     /**
@@ -236,23 +315,42 @@ class MainActivity : Activity() {
             .replace(RE_NON_ALNUM, "_")
             .trim('_')
 
-    /** 建立词 -> 音频文件索引（一次性约几十毫秒） */
+    /** 建立词 -> 音频文件索引（一次性约几十毫秒），完成后放行冷启动门闩 */
     private fun indexAudio() {
-        runCatching {
-            assets.list("audio/us")?.forEach { fn ->
-                val base = fn.substringBeforeLast('.')
-                audioMap[audioKey(base)] = base
+        try {
+            runCatching {
+                assets.list("audio/us")?.forEach { fn ->
+                    val base = fn.substringBeforeLast('.')
+                    audioMap[audioKey(base)] = base
+                }
             }
+        } finally {
+            audioIndexLatch.countDown()
         }
     }
 
-    /** 词 -> 实际音频文件名（去扩展名），找不到返回 null */
+    /** 词 -> 实际音频文件名（去扩展名），找不到返回 null；冷启动尚未索引完时短等或直探 assets */
     private fun resolveAsset(word: String): String? {
         val key = audioKey(word)
-        return if (key.isEmpty()) null else audioMap[key]
+        if (key.isEmpty()) return null
+        audioMap[key]?.let { return it }
+        if (audioIndexLatch.count > 0) {
+            runCatching { audioIndexLatch.await(400, TimeUnit.MILLISECONDS) }
+            audioMap[key]?.let { return it }
+        }
+        if (audioIndexLatch.count > 0) {
+            val directHit = runCatching {
+                assets.openFd("audio/us/$key.mp3").use { true }
+            }.getOrDefault(false)
+            if (directHit) {
+                audioMap[key] = key
+                return key
+            }
+        }
+        return null
     }
 
-    // ==================== 例句离线音频 ====================
+    // ==================== 例句离线音频与系统 TTS ====================
 
     private fun sentDir(): File = File(filesDir, "sent_audio").apply { if (!exists()) mkdirs() }
 
@@ -272,14 +370,40 @@ class MainActivity : Activity() {
 
     private fun sentFile(text: String): File = File(sentDir(), sentKey(text) + ".mp3")
 
+    private fun clampRate(rate: Float): Float =
+        if (rate.isNaN() || rate.isInfinite()) 1.0f else rate.coerceIn(0.6f, 1.5f)
+
+    private fun buildAudioAttributes(): AudioAttributes = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_MEDIA)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+        .build()
+
+    /** 通知前端音频播放自然结束或出错（供 .is-playing 状态清除与磨耳朵自动连播使用） */
+    private fun dispatchAudioEvent(name: String) {
+        runOnUiThread {
+            if (isDestroyed || isFinishing) return@runOnUiThread
+            runCatching {
+                web.evaluateJavascript(
+                    "window.dispatchEvent(new CustomEvent('$name'))",
+                    null
+                )
+            }
+        }
+    }
+
     /** 复用同一个 MediaPlayer（reset 后重载），避免频繁切词时反复创建/销毁 */
     private fun ensurePlayer(): MediaPlayer {
         val p = player ?: MediaPlayer().also { mp ->
-            // 复用实例：播放完释放音频焦点；出错时复位脱离 Error 状态，下次直接重载
-            mp.setOnCompletionListener { abandonAudioFocus() }
+            // 复用实例：播放完释放音频焦点并派发 audioended；出错时复位脱离 Error 状态并派发 audioerror
+            mp.setAudioAttributes(buildAudioAttributes())
+            mp.setOnCompletionListener {
+                abandonAudioFocus()
+                dispatchAudioEvent("audioended")
+            }
             mp.setOnErrorListener { failed, _, _ ->
                 abandonAudioFocus()
                 runCatching { failed.reset() }
+                dispatchAudioEvent("audioerror")
                 true
             }
             player = mp
@@ -287,6 +411,23 @@ class MainActivity : Activity() {
         return p
     }
 
+    /** 停止当前播放并复位复用 MediaPlayer（不销毁实例，也不触发 audioended） */
+    private fun stopPlayback() {
+        pendingTtsText = null
+        activeTtsUtteranceId = null
+        runCatching { tts?.stop() }
+        player?.let { mp ->
+            runCatching {
+                if (mp.isPlaying) mp.stop()
+                mp.reset()
+            }.onFailure {
+                releasePlayer()
+            }
+        }
+        abandonAudioFocus()
+    }
+
+    /** 仅在 Activity 销毁或不可恢复异常时释放 MediaPlayer */
     private fun releasePlayer() {
         runCatching { player?.release() }
         player = null
@@ -295,7 +436,8 @@ class MainActivity : Activity() {
 
     private fun requestAudioFocus(): Boolean {
         val am = getSystemService(AUDIO_SERVICE) as AudioManager
-        val req = focusReq ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+        val req = focusReq ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+            .setAudioAttributes(buildAudioAttributes())
             .setOnAudioFocusChangeListener(focusListener)
             .build().also { focusReq = it }
         return am.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
@@ -307,17 +449,163 @@ class MainActivity : Activity() {
         }
     }
 
+    /** 启动已 prepare() 的 MediaPlayer，并按当前倍速配置 PlaybackParams */
+    private fun startPreparedPlayer(p: MediaPlayer) {
+        if (!requestAudioFocus()) {
+            dispatchAudioEvent("audioerror")
+            return
+        }
+        val rate = playbackRate
+        runCatching {
+            p.playbackParams = PlaybackParams().allowDefaults().setSpeed(rate)
+        }
+        if (!p.isPlaying) p.start()
+    }
+
     private fun playLocalFile(f: File) {
         try {
+            pendingTtsText = null
+            activeTtsUtteranceId = null
+            runCatching { tts?.stop() }
             val p = ensurePlayer()
             p.reset()
+            p.setAudioAttributes(buildAudioAttributes())
             p.setDataSource(f.absolutePath)
             p.prepare()
-            if (!requestAudioFocus()) return
-            p.start()
+            startPreparedPlayer(p)
         } catch (e: Exception) {
             releasePlayer()
+            dispatchAudioEvent("audioerror")
         }
+    }
+
+    /** 懒初始化系统离线英文 TTS（主线程调用） */
+    private fun ensureTtsInit() {
+        if (ttsInitStarted || ttsFailed || isDestroyed || isFinishing) return
+        ttsInitStarted = true
+        var created: TextToSpeech? = null
+        created = runCatching {
+            TextToSpeech(applicationContext) { status ->
+                runOnUiThread {
+                    val engine = created ?: tts
+                    if (isDestroyed || isFinishing) {
+                        runCatching { engine?.stop(); engine?.shutdown() }
+                        tts = null
+                        ttsReady = false
+                        return@runOnUiThread
+                    }
+                    if (status == TextToSpeech.SUCCESS && engine != null) {
+                        val usRes = engine.setLanguage(Locale.US)
+                        val langOk = usRes != TextToSpeech.LANG_MISSING_DATA &&
+                            usRes != TextToSpeech.LANG_NOT_SUPPORTED
+                        val finalOk = if (langOk) true else {
+                            val enRes = engine.setLanguage(Locale.ENGLISH)
+                            enRes != TextToSpeech.LANG_MISSING_DATA &&
+                                enRes != TextToSpeech.LANG_NOT_SUPPORTED
+                        }
+                        if (finalOk) {
+                            runCatching { engine.setAudioAttributes(buildAudioAttributes()) }
+                            engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                                override fun onStart(utteranceId: String?) {}
+                                override fun onDone(utteranceId: String?) {
+                                    if (utteranceId != null && utteranceId == activeTtsUtteranceId) {
+                                        activeTtsUtteranceId = null
+                                        abandonAudioFocus()
+                                        dispatchAudioEvent("audioended")
+                                    }
+                                }
+                                @Deprecated("Deprecated in Java")
+                                override fun onError(utteranceId: String?) {
+                                    if (utteranceId != null && utteranceId == activeTtsUtteranceId) {
+                                        activeTtsUtteranceId = null
+                                        abandonAudioFocus()
+                                        dispatchAudioEvent("audioerror")
+                                    }
+                                }
+                                override fun onError(utteranceId: String?, errorCode: Int) {
+                                    if (utteranceId != null && utteranceId == activeTtsUtteranceId) {
+                                        activeTtsUtteranceId = null
+                                        abandonAudioFocus()
+                                        dispatchAudioEvent("audioerror")
+                                    }
+                                }
+                            })
+                            ttsReady = true
+                            val queued = pendingTtsText
+                            val queuedRate = pendingTtsRate
+                            pendingTtsText = null
+                            if (!queued.isNullOrBlank()) {
+                                speakWithTtsEngine(queued, queuedRate)
+                            }
+                        } else {
+                            ttsFailed = true
+                            val hadPending = !pendingTtsText.isNullOrBlank()
+                            pendingTtsText = null
+                            runCatching { engine.shutdown() }
+                            tts = null
+                            if (hadPending) dispatchAudioEvent("audioerror")
+                        }
+                    } else {
+                        ttsFailed = true
+                        val hadPending = !pendingTtsText.isNullOrBlank()
+                        pendingTtsText = null
+                        runCatching { engine?.shutdown() }
+                        tts = null
+                        if (hadPending) dispatchAudioEvent("audioerror")
+                    }
+                }
+            }
+        }.getOrElse {
+            ttsFailed = true
+            val hadPending = !pendingTtsText.isNullOrBlank()
+            pendingTtsText = null
+            if (hadPending) dispatchAudioEvent("audioerror")
+            null
+        }
+        tts = created
+    }
+
+    private fun speakWithTtsEngine(text: String, rate: Float) {
+        val engine = tts ?: run {
+            dispatchAudioEvent("audioerror")
+            return
+        }
+        player?.let { mp ->
+            runCatching {
+                if (mp.isPlaying) mp.stop()
+                mp.reset()
+            }
+        }
+        if (!requestAudioFocus()) {
+            dispatchAudioEvent("audioerror")
+            return
+        }
+        val uid = "tts_${ttsUtteranceSeq.incrementAndGet()}"
+        activeTtsUtteranceId = uid
+        runCatching {
+            engine.setSpeechRate(rate)
+            val params = Bundle().apply {
+                putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
+            }
+            val code = engine.speak(text, TextToSpeech.QUEUE_FLUSH, params, uid)
+            if (code != TextToSpeech.SUCCESS) {
+                activeTtsUtteranceId = null
+                abandonAudioFocus()
+                dispatchAudioEvent("audioerror")
+            }
+        }.onFailure {
+            activeTtsUtteranceId = null
+            abandonAudioFocus()
+            dispatchAudioEvent("audioerror")
+        }
+    }
+
+    private fun shutdownTts() {
+        pendingTtsText = null
+        activeTtsUtteranceId = null
+        ttsReady = false
+        runCatching { tts?.stop(); tts?.shutdown() }
+        tts = null
     }
 
     private fun baiduTtsUrl(text: String, spd: Int): String =
@@ -525,42 +813,170 @@ class MainActivity : Activity() {
     /** 必须在主线程调用：MediaPlayer 内部要建 Handler，需要 Looper */
     private fun startAsset(actual: String) {
         try {
+            pendingTtsText = null
+            activeTtsUtteranceId = null
+            runCatching { tts?.stop() }
             // use{}：setDataSource/prepare 抛异常时也会关闭 AssetFileDescriptor，不再泄漏
             assets.openFd("audio/us/$actual.mp3").use { afd ->
                 val p = ensurePlayer()
                 p.reset()
+                p.setAudioAttributes(buildAudioAttributes())
                 p.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
                 p.prepare()
-                if (!requestAudioFocus()) return
-                p.start()
+                startPreparedPlayer(p)
             }
         } catch (e: Exception) {
             releasePlayer()
+            dispatchAudioEvent("audioerror")
         }
     }
 
-    /** 状态栏 / 导航栏跟随网页的明暗主题 */
-    private fun applySystemBars(dark: Boolean) {
-        val bar = if (dark) BG_DARK else BG_LIGHT
-        window.statusBarColor = bar
-        window.navigationBarColor = bar
-        web.setBackgroundColor(bar)
-        val light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
-                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+    // ==================== Edge-to-Edge 与安全区桥接 ====================
+
+    private fun getInitialDark(): Boolean = runCatching {
+        val prefs = getSharedPreferences(PREFS_UI, MODE_PRIVATE)
+        if (prefs.contains(KEY_LAST_DARK)) {
+            prefs.getBoolean(KEY_LAST_DARK, false)
+        } else {
+            (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                Configuration.UI_MODE_NIGHT_YES
+        }
+    }.getOrDefault(false)
+
+    private fun saveLastDark(dark: Boolean) {
+        runCatching {
+            getSharedPreferences(PREFS_UI, MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_LAST_DARK, dark)
+                .apply()
+        }
+    }
+
+    private fun setupEdgeToEdge() {
+        @Suppress("DEPRECATION")
+        window.statusBarColor = Color.TRANSPARENT
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isStatusBarContrastEnforced = false
+            window.isNavigationBarContrastEnforced = false
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            window.insetsController?.setSystemBarsAppearance(if (dark) 0 else light, light)
+            window.setDecorFitsSystemWindows(false)
         } else {
             @Suppress("DEPRECATION")
-            var flags = window.decorView.systemUiVisibility
+            window.decorView.systemUiVisibility = (
+                window.decorView.systemUiVisibility or
+                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                    View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                )
+        }
+    }
+
+    private fun attachSafeAreaListener() {
+        web.setOnApplyWindowInsetsListener { v, insets ->
+            val density = resources.displayMetrics.density.coerceAtLeast(1f)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val sys = insets.getInsets(
+                    WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
+                )
+                val ime = insets.getInsets(WindowInsets.Type.ime())
+                val imeOpen = ime.bottom > 0
+                val targetPad = if (imeOpen) ime.bottom else 0
+                if (v.paddingBottom != targetPad) v.setPadding(0, 0, 0, targetPad)
+                safeTopPx = (sys.top / density).roundToInt().coerceAtLeast(0)
+                safeBottomPx = if (imeOpen) 0 else (sys.bottom / density).roundToInt().coerceAtLeast(0)
+                injectSafeAreaInsets()
+                WindowInsets.CONSUMED
+            } else {
+                @Suppress("DEPRECATION")
+                val sysTop = insets.systemWindowInsetTop
+                @Suppress("DEPRECATION")
+                val sysBottom = insets.systemWindowInsetBottom
+                val cutoutTop = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    insets.displayCutout?.safeInsetTop ?: 0
+                } else 0
+                val cutoutBottom = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    insets.displayCutout?.safeInsetBottom ?: 0
+                } else 0
+                val imeThreshold = (120f * density).roundToInt()
+                val imeOpen = sysBottom > imeThreshold
+                val targetPad = if (imeOpen) sysBottom else 0
+                if (v.paddingBottom != targetPad) v.setPadding(0, 0, 0, targetPad)
+                safeTopPx = (maxOf(sysTop, cutoutTop) / density).roundToInt().coerceAtLeast(0)
+                safeBottomPx = if (imeOpen) 0 else (maxOf(sysBottom, cutoutBottom) / density).roundToInt().coerceAtLeast(0)
+                injectSafeAreaInsets()
+                @Suppress("DEPRECATION")
+                insets.consumeSystemWindowInsets()
+            }
+        }
+        web.requestApplyInsets()
+    }
+
+    private fun injectSafeAreaInsets() {
+        if (!pageLoaded || isDestroyed || isFinishing) return
+        val t = safeTopPx
+        val b = safeBottomPx
+        val js = "(function(){try{var s=document.documentElement.style;s.setProperty('--sat','${t}px');s.setProperty('--sab','${b}px');}catch(e){}})()"
+        runOnUiThread {
+            if (!isDestroyed && !isFinishing) {
+                runCatching { web.evaluateJavascript(js, null) }
+            }
+        }
+    }
+
+    /**
+     * 控制状态栏 / 导航栏图标明暗：
+     * lightStatus = true 表示使用浅色（白色）状态栏图标（适合深色主题或深色壁纸）；
+     * lightStatus = false 表示使用深色图标（适合浅色主题或浅色壁纸）。
+     */
+    private fun applySystemBarIcons(lightStatus: Boolean, lightNav: Boolean) {
+        currentLightStatusIcons = lightStatus
+        currentLightNavIcons = lightNav
+        val darkStatusIcons = !lightStatus
+        val darkNavIcons = !lightNav
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            var appearance = 0
+            if (darkStatusIcons) appearance = appearance or WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+            if (darkNavIcons) appearance = appearance or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            window.insetsController?.setSystemBarsAppearance(appearance, mask)
+        } else {
             @Suppress("DEPRECATION")
-            flags = if (dark) flags and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv()
-            else flags or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+            var flags = window.decorView.systemUiVisibility or
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
             @Suppress("DEPRECATION")
-            flags = if (dark) flags and View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR.inv()
-            else flags or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+            flags = if (darkStatusIcons) flags or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+            else flags and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv()
+            @Suppress("DEPRECATION")
+            flags = if (darkNavIcons) flags or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+            else flags and View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR.inv()
             @Suppress("DEPRECATION")
             window.decorView.systemUiVisibility = flags
         }
+    }
+
+    /** 状态栏 / 导航栏图标与底色跟随网页明暗主题（保持全透明 Edge-to-Edge） */
+    private fun applySystemBars(dark: Boolean, persist: Boolean = true) {
+        if (persist) saveLastDark(dark)
+        val bg = if (dark) BG_DARK else BG_LIGHT
+        @Suppress("DEPRECATION")
+        window.statusBarColor = Color.TRANSPARENT
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = Color.TRANSPARENT
+        web.setBackgroundColor(bg)
+        window.decorView.setBackgroundColor(bg)
+        applySystemBarIcons(lightStatus = dark, lightNav = dark)
     }
 
     inner class Bridge {
@@ -579,12 +995,24 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun stop() {
-            runOnUiThread { releasePlayer() }
+            runOnUiThread { stopPlayback() }
         }
 
         @JavascriptInterface
         fun setDark(dark: Boolean) {
             runOnUiThread { applySystemBars(dark) }
+        }
+
+        /** 独立控制状态栏 / 导航栏浅色图标（供深色壁纸或沉浸卡片按需覆盖） */
+        @JavascriptInterface
+        fun setSystemBarLightIcons(lightStatus: Boolean, lightNav: Boolean) {
+            runOnUiThread { applySystemBarIcons(lightStatus, lightNav) }
+        }
+
+        /** 同步播放倍速（0.6f ~ 1.5f），对单词 MP3、例句 MP3 与离线系统 TTS 均生效 */
+        @JavascriptInterface
+        fun setPlaybackRate(rate: Float) {
+            playbackRate = clampRate(rate)
         }
 
         /** 同步网页端「联网兜底发音」开关到原生，拦截已排队的缓存请求 */
@@ -600,6 +1028,96 @@ class MainActivity : Activity() {
             if (!f.exists() || f.length() < 3500) return false
             runOnUiThread { runCatching { playLocalFile(f) } }
             return true
+        }
+
+        /** 内置系统离线英文 TTS（en-US）：播完自动派发 window audioended 事件 */
+        @JavascriptInterface
+        fun speakTts(text: String, rate: Float): Boolean {
+            val clean = text.trim()
+            if (clean.isEmpty() || ttsFailed) return false
+            val targetRate = if (rate > 0f && rate.isFinite()) clampRate(rate) else playbackRate
+            runOnUiThread {
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                if (ttsReady && tts != null) {
+                    speakWithTtsEngine(clean, targetRate)
+                } else {
+                    pendingTtsText = clean
+                    pendingTtsRate = targetRate
+                    ensureTtsInit()
+                }
+            }
+            return true
+        }
+
+        /** 单参重载，默认沿用当前 playbackRate */
+        @JavascriptInterface
+        fun speakTts(text: String): Boolean = speakTts(text, playbackRate)
+
+        /** 零权限原生触觉反馈（遵循系统触感开关） */
+        @JavascriptInterface
+        fun haptic(kind: String) {
+            val code = when (kind.lowercase(Locale.US)) {
+                "ok", "confirm", "good", "easy" ->
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) HapticFeedbackConstants.CONFIRM
+                    else HapticFeedbackConstants.VIRTUAL_KEY
+                "bad", "reject", "error", "again" ->
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) HapticFeedbackConstants.REJECT
+                    else HapticFeedbackConstants.LONG_PRESS
+                "combo", "heavy", "done" -> HapticFeedbackConstants.CONTEXT_CLICK
+                else -> HapticFeedbackConstants.CLOCK_TICK
+            }
+            runOnUiThread {
+                if (!isDestroyed && !isFinishing) {
+                    runCatching { web.performHapticFeedback(code) }
+                }
+            }
+        }
+
+        /** 原生剪贴板写入：解决 file:// WebView 中 navigator.clipboard 不可靠的问题 */
+        @JavascriptInterface
+        fun copyText(text: String): Boolean {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                return runCatching {
+                    val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("cet6-words", text))
+                    true
+                }.getOrDefault(false)
+            }
+            val result = AtomicBoolean(false)
+            val latch = CountDownLatch(1)
+            runOnUiThread {
+                try {
+                    if (!isDestroyed && !isFinishing) {
+                        val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("cet6-words", text))
+                        result.set(true)
+                    }
+                } catch (_: Exception) {
+                    result.set(false)
+                } finally {
+                    latch.countDown()
+                }
+            }
+            runCatching { latch.await(500, TimeUnit.MILLISECONDS) }
+            return result.get()
+        }
+
+        /** 调起系统原生分享面板（用于打卡成绩单或备份文本分享） */
+        @JavascriptInterface
+        fun shareText(title: String, text: String) {
+            if (text.isBlank()) return
+            runOnUiThread {
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                runCatching {
+                    val subject = title.ifBlank { "我的六级单词" }
+                    val intent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_SUBJECT, subject)
+                        putExtra(Intent.EXTRA_TEXT, text)
+                    }
+                    startActivity(Intent.createChooser(intent, subject))
+                }
+            }
         }
 
         /** 在线播放后顺手缓存，下次离线可用 */
@@ -645,10 +1163,27 @@ class MainActivity : Activity() {
         }
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            applySystemBarIcons(currentLightStatusIcons, currentLightNavIcons)
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        web.requestApplyInsets()
+        applySystemBarIcons(currentLightStatusIcons, currentLightNavIcons)
+        injectSafeAreaInsets()
+    }
+
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        if (requestCode == REQ_PICK_IMAGE) {
-            val uri = if (resultCode == RESULT_OK) data?.data else null
-            runCatching { fileCallback?.onReceiveValue(if (uri != null) arrayOf(uri) else null) }
+        if (requestCode == REQ_PICK_FILE) {
+            val uris = if (resultCode == RESULT_OK) {
+                WebChromeClient.FileChooserParams.parseResult(resultCode, data)
+                    ?: data?.data?.let { arrayOf(it) }
+            } else null
+            runCatching { fileCallback?.onReceiveValue(uris) }
             fileCallback = null
             return
         }
@@ -663,12 +1198,23 @@ class MainActivity : Activity() {
             "(function(){try{return (typeof window.handleAndroidBack==='function')?String(window.handleAndroidBack()):'exit';}catch(e){return 'exit';}})()"
         ) { result ->
             if (isDestroyed || isFinishing) return@evaluateJavascript
-            if (result == null || !result.contains("nav")) finish()
+            if (result == null || !result.contains("nav")) {
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastBackPressMs < 2000L) {
+                    finish()
+                } else {
+                    lastBackPressMs = now
+                    Toast.makeText(this@MainActivity, "再按一次退出应用", Toast.LENGTH_SHORT).show()
+                }
+            }
         }
     }
 
     override fun onPause() {
         super.onPause()
+        pendingTtsText = null
+        activeTtsUtteranceId = null
+        runCatching { tts?.stop() }
         runCatching { if (player?.isPlaying == true) player?.pause() }
         abandonAudioFocus()
         web.onPause()
@@ -677,12 +1223,14 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         web.onResume()
+        applySystemBarIcons(currentLightStatusIcons, currentLightNavIcons)
     }
 
     override fun onDestroy() {
         bg.shutdownNow()   // 排队任务不再执行；正在跑的任务检查中断标记后快速退出
         runCatching { fileCallback?.onReceiveValue(null) }
         fileCallback = null
+        shutdownTts()
         releasePlayer()
         runCatching {
             web.stopLoading()
@@ -696,11 +1244,13 @@ class MainActivity : Activity() {
     }
 
     private companion object {
-        const val REQ_PICK_IMAGE = 1001
+        const val REQ_PICK_FILE = 1001
+        const val PREFS_UI = "ui_prefs"
+        const val KEY_LAST_DARK = "last_dark"
         const val PACK_VERSION = "v3.8.2"
 
-        val BG_LIGHT: Int = Color.rgb(0xEB, 0xF0, 0xFA)
-        val BG_DARK: Int = Color.rgb(0x07, 0x0A, 0x12)
+        val BG_LIGHT: Int = Color.rgb(0xF5, 0xF2, 0xEA)
+        val BG_DARK: Int = Color.rgb(0x11, 0x13, 0x17)
 
         // 正则只编译一次：此前 audioKey 每次播放重编译、canonText 每次缓存重编译
         val RE_NON_ALNUM = Regex("[^a-z0-9]+")
