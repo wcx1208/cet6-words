@@ -19,8 +19,8 @@
 
 ### Android 原生容器与 18 条修正例句补丁
 - **WebView 与语音包安全加固**：禁用 `allowFileAccess`、`allowContentAccess` 与 `javaScriptCanOpenWindowsAutomatically`，限制 `shouldOverrideUrlLoading` 仅允许本应用入口；语音包下载强制 HTTPS、精确 `PACK_BYTES`/`PACK_HASH`（SHA-256）/`PACK_COUNT` 与条目正则校验，使用 `ATOMIC_MOVE` 原子落盘与 MP3 魔数校验。
-- **播放与生命周期完善**：新增 `playSlow(word)` 0.75× 慢听桥、`watchPlayback(ticket)` 完成回调（驱动随身听精准切词）、自适应应用图标 `@mipmap/ic_app`、`onPause()` 调用 `checkpointStudy()`；内嵌 `app/src/main/assets/sentence_patch/` 共 18 条修订例句音频（复用 `v3.8.2` 离线基础包，无需重下 70 MB）。
-- **构建与测试体系**：`app/build.gradle.kts` 升级至 `versionCode = 32` / `versionName = "3.8.3"`，新增 `verifyWebDocs` 任务，`gradle.properties` 将 `MaxMetaspaceSize` 调至 `768m`；整合后 `node test/fsrs.test.mjs` 共 **39/39** 通过，新增 `test/browser.e2e.mjs`（Playwright + Chrome）**10/10** 通过。
+- **播放与生命周期完善**：新增 `playSlow(word)` 0.75× 慢听桥、`watchPlayback(ticket)` 完成回调（驱动随身听精准切词）、自适应应用图标 `@mipmap/ic_app`（内嵌爱丽丝头像 `@mipmap/ic_launcher`）、`onPause()` 调用 `checkpointStudy()`；恢复最终幻想爱丽丝高清壁纸至 `app/src/main/assets/wallpaper_default.png`（仅 Android 端通过 `hasDefaultWallpaper()` 默认启用并提供「爱丽丝」预设，网页端与 `docs/` 保持零占用）；内嵌 `app/src/main/assets/sentence_patch/` 共 18 条修订例句音频（复用 `v3.8.2` 离线基础包，无需重下 70 MB）。
+- **构建与测试体系**：`app/build.gradle.kts` 升级至 `versionCode = 32` / `versionName = "3.8.3"`，新增 `verifyWebDocs` 任务，`gradle.properties` 将 `MaxMetaspaceSize` 调至 `768m`；整合后 `node test/fsrs.test.mjs` 共 **40/40** 通过，新增 `test/browser.e2e.mjs`（Playwright + Chrome）**10/10** 通过。
 
 ---
 

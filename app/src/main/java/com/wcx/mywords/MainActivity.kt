@@ -771,6 +771,11 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun importBackup() { runOnUiThread { chooseBackup(null) } }
 
+        @JavascriptInterface
+        fun hasDefaultWallpaper(): Boolean = runCatching {
+            assets.open("wallpaper_default.png").use { it.read() >= 0 }
+        }.getOrDefault(false)
+
         /**
          * 注意：JavascriptInterface 的调用线程不是主线程，MediaPlayer 必须回主线程创建；
          * 这里只做「文件存在性」判断后异步播放，同步返回 true 让 JS 不再走在线兜底。

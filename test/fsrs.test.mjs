@@ -1520,3 +1520,40 @@ test("整合回归：草稿与选项顺序恢复、慢听原生桥、内置离�
     assert((buf[0] === 0x49 && buf[1] === 0x44 && buf[2] === 0x33) || (buf[0] === 0xff && buf[1] >= 0xe0), `invalid MP3 header: ${name}`);
   }
 });
+
+test("Android 专属爱丽丝壁纸：网页端隐藏且零文件占用，原生端默认启用并渲染预设", () => {
+  const androidWall = path.resolve(__dirname, "../app/src/main/assets/wallpaper_default.png");
+  const webWall = path.resolve(__dirname, "../docs/wallpaper_default.png");
+  assert.equal(fs.existsSync(androidWall), true);
+  assert.equal(fs.existsSync(webWall), false);
+  const pngHead = fs.readFileSync(androidWall).subarray(0, 8);
+  assert.deepEqual([...pngHead], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+  // Web mode: no aerith preset, fallback safely if imported
+  const webEnv = createFakeDom({ cfg: JSON.stringify({ wall: "aerith" }) });
+  assert.equal(webEnv.ctx.wallBg(), "");
+  webEnv.ctx.go("set");
+  assert.equal(webEnv.elements.get("main").innerHTML.includes("爱丽丝"), false);
+  assert.equal(webEnv.elements.get("main").innerHTML.includes("wallpaper_default.png"), false);
+
+  // Android fresh install: defaults to aerith and activates glass mode
+  const nativeEnv = createFakeDom({}, {
+    AndroidAudio: {
+      hasDefaultWallpaper: () => true,
+      play: () => true,
+      packStatus: () => JSON.stringify({ state: "idle", ready: false, bundled: false, count: 0, percent: 0 }),
+      packCount: () => 0,
+      downloadPack: () => {},
+    },
+  });
+  assert.equal(nativeEnv.ctx.CFG.wall, "aerith");
+  assert.match(nativeEnv.ctx.wallBg(), /file:\/\/\/android_asset\/wallpaper_default\.png/);
+  nativeEnv.ctx.go("set");
+  assert.match(nativeEnv.elements.get("main").innerHTML, /爱丽丝/);
+
+  // Android existing user config: respects user choice
+  const existingEnv = createFakeDom({ cfg: JSON.stringify({ wall: "mint" }) }, {
+    AndroidAudio: { hasDefaultWallpaper: () => true },
+  });
+  assert.equal(existingEnv.ctx.CFG.wall, "mint");
+});

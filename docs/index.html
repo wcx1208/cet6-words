@@ -934,7 +934,8 @@ return true;
 }
 // 先重放，再由原有的 safeLoad 和 sanitizeState 处理旧格式。失败时不暴露半写入状态。
 recoveryBlocked=!recoverAttempt();
-var S=recoveryBlocked?{}:safeLoad("srs",{}),H=recoveryBlocked?{}:safeLoad("hist",{}),CFG=Object.assign({daily:20,examDate:defaultExamDate(),auto:false,cloze:true,scenic:true,incBook:true,quizAuto:true,sfx:true,onlineAudio:true,examClamp:false,audioRate:1,dictMask:"all",theme:safeGet("theme","auto")||"auto",wall:"none",wallA:.55,uiA:.94},safeLoad("cfg",{}));
+const savedCfgRaw=safeLoad("cfg",null);
+var S=recoveryBlocked?{}:safeLoad("srs",{}),H=recoveryBlocked?{}:safeLoad("hist",{}),CFG=Object.assign({daily:20,examDate:defaultExamDate(),auto:false,cloze:true,scenic:true,incBook:true,quizAuto:true,sfx:true,onlineAudio:true,examClamp:false,audioRate:1,dictMask:"all",theme:safeGet("theme","auto")||"auto",wall:(!savedCfgRaw&&hasNativeWall())?"aerith":"none",wallA:.55,uiA:.94},savedCfgRaw||{});
 if(!CFG._v3ui){
 if(CFG.uiA===undefined||CFG.uiA===.66||CFG.uiA===1)CFG.uiA=.94;
 CFG._v3ui=1;
@@ -1231,6 +1232,8 @@ if(inModal)openPlanModal();else render();
 }
 
 // 7 套精致 iOS 护眼壁纸预设 + 相册自定义（保留全部旧 wall ID 兼容老配置）
+function hasNativeWall(){try{return !!(window.AndroidAudio&&typeof window.AndroidAudio.hasDefaultWallpaper==="function"&&window.AndroidAudio.hasDefaultWallpaper())}catch(_){return false}}
+const NATIVE_WALL_URL="file:///android_asset/wallpaper_default.png";
 const WALLS=[
 ["none","云雾极简","radial-gradient(circle at 14% 12%,rgba(37,99,235,.12) 0%,transparent 48%),radial-gradient(circle at 86% 10%,rgba(124,58,237,.08) 0%,transparent 45%),linear-gradient(160deg,#F5F6FA 0%,#F2F2F7 55%,#F6F5F0 100%)",true],
 ["mint","青瓷薄雾","linear-gradient(145deg,#E6F4EE 0%,#D8EFEA 52%,#EDF7F4 100%)",true],
@@ -1241,8 +1244,14 @@ const WALLS=[
 ["ink","静谧墨石","linear-gradient(145deg,#18202C 0%,#273447 100%)",false],
 ["custom","相册","",true]
 ];
+function availableWalls(){
+const base=WALLS.filter(x=>x[0]!=="custom");
+if(hasNativeWall())base.push(["aerith","爱丽丝",`url("${NATIVE_WALL_URL}") center/cover no-repeat`,false]);
+return base;
+}
 function wallBg(){
 const id=CFG.wall||"none";
+if(id==="aerith")return hasNativeWall()?`url("${NATIVE_WALL_URL}")`:"";
 if(id==="custom"){
 let wi=safeGet("wall_img","")||"";
 if(!wi&&CFG.wallImg)wi=CFG.wallImg;
@@ -1255,7 +1264,7 @@ return it[2];
 }
 function applyWall(){
 const r=document.documentElement,bg=wallBg();
-const isCustom=(CFG.wall==="custom"&&!!bg);
+const isCustom=((CFG.wall==="custom"||CFG.wall==="aerith")&&!!bg);
 const isDef=(!CFG.wall||CFG.wall==="none"||!bg);
 r.classList.toggle("wall-custom",isCustom);
 if(isDef)r.style.removeProperty("--wall-img");
@@ -2711,7 +2720,7 @@ ${webShell?`<div class="set-row" style="padding-top:0;margin-bottom:14px">
 <div class="set-row" style="display:block">
 <div><div class="set-lbl">背景壁纸</div><div class="set-desc">内置 7 套护眼渐变与自定义相册壁纸</div></div>
 <div class="wp-grid">`+
-WALLS.filter(x=>x[0]!=="custom").map(([wid,wn,wbg,lightLbl])=>`<button type="button" class="wp-cell ${lightLbl?'light-lbl':''} ${CFG.wall===wid?'on':''}" style="${wbg?`background:${wbg}`:'background:var(--surface)'}" onclick="setWall('${wid}')" aria-label="壁纸：${wn}">${wn}</button>`).join("")+
+availableWalls().map(([wid,wn,wbg,lightLbl])=>`<button type="button" class="wp-cell ${lightLbl?'light-lbl':''} ${CFG.wall===wid?'on':''}" style="${wbg?`background:${wbg}`:'background:var(--surface)'}${wid==='aerith'?';text-shadow:0 1px 3px rgba(0,0,0,.7)':''}" onclick="setWall('${wid}')" aria-label="壁纸：${wn}">${wn}</button>`).join("")+
 `<button type="button" class="wp-cell light-lbl ${CFG.wall==='custom'?'on':''}" style="background:var(--surface)" onclick="document.getElementById('wp-file').click()" aria-label="从相册选择壁纸">${ic("image",13)} 相册</button>
 </div>
 <label class="wp-pick">从手机相册选择图片<input type="file" id="wp-file" accept="image/*" onchange="pickWall(this)"></label>
