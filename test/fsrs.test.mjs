@@ -656,7 +656,7 @@ test("v3.8 静态卫生检查：零特殊 Unicode 空格、零外部 CDN/字体�
   assert.equal(vm.runInContext("drillRound.ok", ctx), 0, "drillRound should reset after completing full round");
 });
 
-test("v3.8.2 版本一致性、首项异常快照保留与无遮挡样式检查", () => {
+test("v3.8.3 应用及 v3.8.2 语音包版本一致性、首项异常快照保留与无遮挡样式检查", () => {
   const ktPath = path.resolve(__dirname, "../app/src/main/java/com/wcx/mywords/MainActivity.kt");
   const gradlePath = path.resolve(__dirname, "../app/build.gradle.kts");
 
@@ -670,16 +670,18 @@ test("v3.8.2 版本一致性、首项异常快照保留与无遮挡样式检查"
   if (fs.existsSync(ktPath)) {
     const ktRaw = fs.readFileSync(ktPath, "utf8");
     assert.match(ktRaw, /const val PACK_VERSION = "v3\.8\.2"/);
+    assert.match(ktRaw, /const val PACK_HASH = "5cf24ea656c78034aefe3936a5ba2415bef7e97fb6c9196bd88792cc8d07aad8"/);
     assert.match(ktRaw, /AUDIOFOCUS_LOSS_TRANSIENT/);
     assert.match(ktRaw, /seenEntries\.add\(safeName\)/);
     assert.equal([...ktRaw.matchAll(/[\u3000\u00a0\u2000-\u200f\u202f\u205f\ufeff]/g)].length, 0);
   }
   if (fs.existsSync(gradlePath)) {
     const gRaw = fs.readFileSync(gradlePath, "utf8");
-    assert.match(gRaw, /versionCode\s*=\s*31/);
-    assert.match(gRaw, /versionName\s*=\s*"3\.8\.2"/);
+    assert.match(gRaw, /versionCode\s*=\s*32/);
+    assert.match(gRaw, /versionName\s*=\s*"3\.8\.3"/);
     assert.match(gRaw, /destinationDir\.mkdirs\(\)/);
     assert.match(gRaw, /dependsOn\(syncWebDocs\)/);
+    assert.match(gRaw, /dependsOn\("verifyWebDocs"\)/);
     assert.equal([...gRaw.matchAll(/[\u3000\u00a0\u2000-\u200f\u202f\u205f\ufeff]/g)].length, 0);
   }
 
@@ -1453,4 +1455,68 @@ test("收藏重学及连续跟练中断时只插入一次，撤销能恢复上�
   assert.equal(ctx.S.abandon.r, 0);
   assert.equal(ctx.todayNewCount(), 0);
   assert(!store.has(logKey));
+});
+
+test("整合回归：草稿与选项顺序恢复、慢听原生桥、内置离线包状态、导入校验与 prototype 单词兼容", () => {
+  // 1) Dictation draft checkpoint & restore
+  const env = createFakeDom();
+  const { ctx, store } = env;
+  vm.runInContext('mode="dict";safeSet("mode","dict");', ctx);
+  ctx.start(true);
+  vm.runInContext('typed="ab";hintLv=1;dictPeek=true;checkpointStudy();', ctx);
+  const rawSess = JSON.parse(store.get("cet6_sess"));
+  assert.equal(rawSess.draft.typed, undefined);
+  assert.equal(rawSess.draft.input, "ab");
+  assert.equal(rawSess.draft.peek, true);
+  const cold = createFakeDom(Object.fromEntries(store));
+  const sv = cold.ctx.loadSavedSession();
+  assert.equal(sv.draft.typed, "ab");
+  assert.equal(sv.draft.hint, 1);
+  assert.equal(sv.draft.peek, true);
+  cold.ctx.resumeSession();
+  assert.equal(vm.runInContext("typed", cold.ctx), "ab");
+  assert.equal(vm.runInContext("dictPeek", cold.ctx), true);
+
+  // 2) Android playSlow & bundled sentence pack UI
+  let slowWord = "";
+  const nativeEnv = createFakeDom({}, {
+    AndroidAudio: {
+      play: () => true,
+      playSlow: (w) => { slowWord = w; return true; },
+      downloadPack: () => {},
+      packStatus: () => JSON.stringify({ state: "done", ready: true, bundled: true, count: 6081, percent: 100 }),
+      packCount: () => 6081,
+    },
+  });
+  nativeEnv.ctx.play("abandon", true);
+  assert.equal(slowWord, "abandon");
+  nativeEnv.ctx.go("set");
+  assert.match(nativeEnv.elements.get("main").innerHTML, /已内置全部例句和单词/);
+  assert.equal(nativeEnv.elements.get("main").innerHTML.includes("downloadSentPack()"), false);
+
+  // 3) Import validation rejects schema version / bad tier / bad mode / non-int dstat, allows real word "prototype"
+  const impEnv = createFakeDom({}, { fullWords: true });
+  const real = { ability: { iv: 1, r: 1 } };
+  for (const bad of [
+    { srs: real, v: 42 },
+    { srs: real, schemaVersion: 3 },
+    { srs: real, mode: "other" },
+    { srs: real, tier: "unsupported" },
+    { srs: real, dstat: { ok: 1.5, fuzzy: 0, bad: 0 } },
+  ]) {
+    assert.equal(impEnv.ctx.importP(JSON.stringify(bad)), false);
+  }
+  assert.equal(impEnv.ctx.importP(JSON.stringify({ srs: { prototype: { iv: 2, r: 1, due: 1 } } })), true);
+  assert.equal(impEnv.ctx.confirmImportP(), true);
+  assert.equal(impEnv.ctx.S.prototype.r, 1);
+
+  // 4) All sentence_patch MP3 files have valid MP3 headers
+  const patchDir = path.resolve(__dirname, "../app/src/main/assets/sentence_patch");
+  const patches = fs.readdirSync(patchDir).filter((f) => f.endsWith(".mp3"));
+  assert.equal(patches.length, 18);
+  for (const name of patches) {
+    const buf = fs.readFileSync(path.join(patchDir, name));
+    assert(buf.length >= 3500, `patch too small: ${name}`);
+    assert((buf[0] === 0x49 && buf[1] === 0x44 && buf[2] === 0x33) || (buf[0] === 0xff && buf[1] >= 0xe0), `invalid MP3 header: ${name}`);
+  }
 });

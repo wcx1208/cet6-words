@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- 发音音频来自有道 dictvoice（学习自不背单词类应用的发音方案） -->
+    <!-- 在线发音及例句语音包下载 -->
     <uses-permission android:name="android.permission.INTERNET" />
     <application
-        android:label="我的六级单词" android:icon="@mipmap/ic_launcher"
+        android:label="我的六级单词" android:icon="@mipmap/ic_app"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity android:name=".MainActivity" android:exported="true"
             android:configChanges="orientation|screenSize|keyboardHidden|uiMode|density|smallestScreenSize">

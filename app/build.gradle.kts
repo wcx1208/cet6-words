@@ -19,8 +19,8 @@ android {
         applicationId = "com.wcx.mywords"
         minSdk = 26
         targetSdk = 34
-        versionCode = 31
-        versionName = "3.8.2"
+        versionCode = 32
+        versionName = "3.8.3"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -56,9 +56,17 @@ android {
 
 // 构建前自动把 docs/ 的网页同步进 assets/web，杜绝「改了网页或词库忘同步安卓」。
 // 由 Gradle Copy 任务原生增量快照比对 index.html 与 data.js 两者内容，不再使用脆弱的 mtime 护栏。
+tasks.register("verifyWebDocs") {
+    doLast {
+        listOf("index.html", "data.js").forEach { name ->
+            val source = rootProject.file("docs/$name")
+            check(source.isFile && source.length() > 0) { "缺少网页源码 docs/$name，已停止构建" }
+        }
+    }
+}
 val syncWebDocs = tasks.register<Copy>("syncWebDocs") {
     val docsDir = rootProject.projectDir.resolve("docs")
-    onlyIf { docsDir.resolve("index.html").exists() && docsDir.resolve("data.js").exists() }
+    dependsOn("verifyWebDocs")
     includeEmptyDirs = false
     from(docsDir) { include("index.html", "data.js") }
     into(layout.projectDirectory.dir("src/main/assets/web"))

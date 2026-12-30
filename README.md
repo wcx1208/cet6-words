@@ -207,7 +207,7 @@ node test/fsrs.test.mjs
 node test/browser.e2e.mjs
 ```
 
-Node 回归包含 38 组测试，覆盖评分日志逐键故障、重试与冷启动恢复。浏览器测试需本机 Playwright 与 Chrome，可用环境变量 PLAYWRIGHT_PATH 和 CHROME_PATH 指定模块目录和可执行文件。测试监听随机回环端口，使用临时浏览器上下文、合成学习记录和模拟语音，覆盖 360、390、430 像素宽度、四题型、跨天恢复、离线重开、失败升级及同源缓存隔离。无痕上下文无法实际安装到主屏幕。
+Node 回归包含 39 组测试，覆盖评分日志逐键故障、重试、冷启动恢复、草稿与选项顺序恢复、慢听原生桥及 18 条修正例句 MP3 校验。浏览器测试需本机 Playwright 与 Chrome，可用环境变量 PLAYWRIGHT_PATH 和 CHROME_PATH 指定模块目录和可执行文件。测试监听随机回环端口，使用临时浏览器上下文、合成学习记录和模拟语音，覆盖 360、390、430 像素宽度、四题型、跨天恢复、离线重开、失败升级及同源缓存隔离。无痕上下文无法实际安装到主屏幕。
 
 ```bash
 # 从源码构建 Android APK（仓库未提交 gradlew wrapper，需本机 JDK 17、Android SDK 34 与 Gradle 8.7；

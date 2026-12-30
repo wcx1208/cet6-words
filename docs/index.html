@@ -543,6 +543,28 @@ body[data-page="study"] main#main{overflow-y:auto}
 .wp-range input[type=range]{flex:1;accent-color:var(--brand);height:26px}
 .skel{background:linear-gradient(90deg,var(--surface) 25%,var(--line) 50%,var(--surface) 75%);background-size:200% 100%;animation:shimmer 1.4s infinite;border-radius:var(--r-btn)}
 @keyframes shimmer{0%{background-position:200% 0}100%{background-position:-200% 0}}
+.dict-replays{display:flex;gap:8px;justify-content:center;margin:3px auto 6px}
+.dict-replays button{border:0;background:var(--brand-soft,var(--surface));color:var(--brand);font:inherit;font-size:14px;font-weight:600;padding:0 14px;min-height:42px;border-radius:14px;cursor:pointer}
+.dict-replays button:active{transform:scale(.97)}
+@media(max-width:380px),(max-height:640px){.dict-replays button{min-height:38px}.word-card .dict-wave-btn{width:52px;height:52px;margin:4px auto}.study-meta .nw{display:none}}
+.spell-actions{display:grid;grid-template-columns:1fr 1fr 1fr;gap:7px;width:100%;max-width:420px;margin-top:12px}
+.spell-actions .btn.sm{min-height:44px;min-width:0;padding:0 5px;font-size:14px}
+.micro-row .micro-btn{min-width:0;min-height:43px;padding:0 4px;gap:4px;white-space:nowrap}
+.quote-bar q{font-size:15px;line-height:1.45}
+#home-quote:focus-visible{outline:2px solid var(--brand);outline-offset:3px}
+.study-stage[data-mode="dict"] .is-revealed .dict-wave-btn{width:44px;height:44px;margin:4px auto}
+.study-stage[data-mode="dict"] .is-revealed .word-card-body>.xs:first-child{display:none}
+@media(max-width:355px){
+.micro-row{gap:5px}
+.micro-row .micro-btn{font-size:12px}
+.micro-row .micro-btn svg{display:none}
+}
+@media(orientation:landscape) and (max-height:480px){
+body[data-page="study"] main#main{max-width:960px;padding-block:5px}
+.study-stage:has(.grade-bar){display:grid;grid-template-columns:minmax(0,1fr) minmax(156px,28%);align-items:center;gap:10px}
+.study-stage:has(.grade-bar) .word-card{height:100%;width:100%}
+.study-stage .grade-bar{grid-template-columns:1fr;gap:6px}
+}
 </style>
 </head>
 <body data-page="home">
@@ -588,7 +610,16 @@ function localDayIndex(){
 const d=new Date();
 return Math.floor(new Date(d.getFullYear(),d.getMonth(),d.getDate()).getTime()/86400000);
 }
-function quoteOf(){return QUOTES[((localDayIndex()+quoteOffset)%QUOTES.length+QUOTES.length)%QUOTES.length]}
+function quoteOf(){
+if(localExamples||packStateNow()?.bundled){
+const group=pool(tier);
+for(let i=0;i<group.length;i++){
+const w=group[(localDayIndex()+quoteOffset+i)%group.length];
+const sentence=sentenceText(w.ex);
+if(sentence.length>=28&&sentence.length<=108){quoteOffset+=i;return {q:sentence,a:w.w}}
+}
+}
+return QUOTES[((localDayIndex()+quoteOffset)%QUOTES.length+QUOTES.length)%QUOTES.length]}
 function quoteRefresh(){
 const qObj=quoteOf();
 const wrap=document.getElementById("home-quote");
@@ -601,6 +632,8 @@ if(aEl)aEl.textContent=qObj.a;
 }
 
 const TIERS=[["C","核心","高频必考"],["B","基础","稳扎稳打"],["T","拓展","高分进阶"],["J","进阶","拔高冲刺"]],DAY=86400000,MINUTE=60000;
+const localVoices=window.CET6_LOCAL_AUDIO?new Map():null,localExamples=localVoices?new Map():null;
+const sentenceText=t=>String(t||"").replace(/[\u00a0\u2000-\u200b\u3000]/g," ").replace(/^\.\.\.|\.\.\.$/g,"").trim();
 const WORD_MAP=new Map(),TIER_POOLS={C:[],B:[],T:[],J:[]},POS_BUCKETS={};
 const ICON={
 target:`<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.5"/>`,
@@ -719,6 +752,7 @@ const w=WORD_LIST[i];
 w._lw=String(w.w||"").toLowerCase();
 w._lm=String(w.m||"").toLowerCase();
 WORD_MAP.set(w._lw,w);
+if(localVoices){localVoices.set(w._lw,"w"+i);localExamples.set(sentenceText(w.ex),"s"+i)}
 if(TIER_POOLS[w.t])TIER_POOLS[w.t].push(w);
 const pm=w.m?w.m.match(/^[a-z]+\./i):null;
 const pk=pm?pm[0].toLowerCase():"_";
@@ -726,7 +760,7 @@ if(!POS_BUCKETS[pk])POS_BUCKETS[pk]=[];
 POS_BUCKETS[pk].push(w);
 }
 
-let storageRecovered=false;
+let storageRecovered=false,storageUnavailable=false;
 const protectedCorruptKeys=new Set();
 const corruptRawFallback={};
 function saveCorruptRaw(k,raw){
@@ -760,6 +794,7 @@ storageRecovered=true;
 }
 }else{
 if(k==="hist"||k==="srs")protectedCorruptKeys.add(k);
+storageUnavailable=true;
 storageRecovered=true;
 }
 return d;
@@ -1319,7 +1354,7 @@ const blocked=studyBlocked();
 for(const id of ["topbar","main","nav","modal-root"]){
 const el=document.getElementById(id);if(el)el.inert=blocked;
 }
-saveFailed=!!(blocked||saveFailKeys.srs||saveFailKeys.hist||saveFailKeys.cfg||hasProt);
+saveFailed=!!(blocked||storageUnavailable||saveFailKeys.srs||saveFailKeys.hist||saveFailKeys.cfg||hasProt);
 window.saveFailed=saveFailed;
 if(document.body&&document.body.classList)document.body.classList.toggle("has-save-fail",saveFailed);
 const bar=document.getElementById("save-fail-bar");
@@ -1528,6 +1563,7 @@ return false;
 let volatileSession=null;
 function clearSavedSession(){
 if(studyBlocked())return false;
+clearTimeout(draftTimer);
 volatileSession=null;
 safeDel("cet6_sess");
 safeSessDel("cet6_sess");
@@ -1536,10 +1572,32 @@ function sessionImage(words,qi,doneCnt,combo,maxCombo,sessionWrong,outcomes,rele
 if(qi>=words.length||(!doneCnt&&!relearn.size))return null;
 return {tier,mode,words,qi,doneCnt,combo,maxCombo,sessionWrong,outcomes,relearn:[...relearn],savedAt:Date.now()};
 }
-function saveSession(){
+let draftTimer=null;
+function currentDraft(){
+const w=Q[qi];if(!w)return null;
+if(!(revealed||checked||typed||retryTyped||hintLv>0||dictPeek))return null;
+const kind=resolveCardMode(w);
+const draft={mode,kind,word:w.w,input:typed.slice(0,160),hint:hintLv,peek:dictPeek,
+checked,revealed,retry:retryTyped.slice(0,160)};
+if(kind==="quiz"&&revealed&&Array.isArray(w._opts)&&w._opts.length===4){draft.options=w._opts.slice();draft.pick=quizPick}
+return draft;
+}
+function saveSession(includeDraft=false){
 if(studyBlocked())return false;
+clearTimeout(draftTimer);
 const image=sessionImage(Q.map(x=>x.w),qi,doneCnt,combo,maxCombo,sessionWrong.map(x=>x.w),sessionOutcomes,relearnSet);
-if(!image){clearSavedSession();return true}
+const draft=includeDraft?currentDraft():null;
+if(!image){
+if(draft&&Q[qi]){
+const dRaw=JSON.stringify({tier,mode,words:Q.map(x=>x.w),qi,doneCnt,combo,maxCombo,sessionWrong:sessionWrong.map(x=>x.w),outcomes:sessionOutcomes,relearn:[...relearnSet],draft,savedAt:Date.now()});
+const saved=safeSet("cet6_sess",dRaw);
+volatileSession=saved?null:dRaw;
+if(saved)safeSessDel("cet6_sess");
+return saved;
+}
+clearSavedSession();return true;
+}
+if(draft)image.draft=draft;
 const raw=JSON.stringify(image);
 const saved=safeSet("cet6_sess",raw);
 if(!saved&&!volatileSession)showToast("本轮位置仅在当前页面保留，请勿刷新或关闭");
@@ -1547,6 +1605,17 @@ volatileSession=saved?null:raw;
 if(saved)safeSessDel("cet6_sess");
 return saved;
 }
+function checkpointStudy(){
+if(page!=="study"||!Q[qi]||studyBlocked())return false;
+return saveSession(true);
+}
+function scheduleDraft(){
+clearTimeout(draftTimer);
+draftTimer=setTimeout(checkpointStudy,350);
+}
+window.checkpointStudy=checkpointStudy;
+window.addEventListener("pagehide",checkpointStudy);
+document.addEventListener("visibilitychange",()=>{if(document.hidden)checkpointStudy()});
 function loadSavedSession(){
 try{
 const raw=volatileSession||safeGet("cet6_sess",null)||safeSessGet("cet6_sess",null);
@@ -1566,11 +1635,24 @@ const pending=new Set(remaining);
 const rl=list(d.relearn).filter(w=>pending.has(w)).map(w=>w.w);
 const count=(v,fb=0)=>Number.isSafeInteger(v)&&v>=0?v:fb;
 const done=count(d.doneCnt,d.qi);
-if(!done&&!d.qi&&!rl.length)return null;
-return {tier:TIERS.some(([k])=>k===d.tier)?d.tier:tier,
-mode:typeof d.mode==="string"&&Object.prototype.hasOwnProperty.call(MODE_META,d.mode)?d.mode:mode,
-restored:past.concat(remaining),qi:past.length,doneCnt:Math.max(done,d.qi),
-combo:count(d.combo),maxCombo:count(d.maxCombo),sw:list(d.sessionWrong),rl,oc};
+const targetTier=TIERS.some(([k])=>k===d.tier)?d.tier:tier;
+const targetMode=typeof d.mode==="string"&&Object.prototype.hasOwnProperty.call(MODE_META,d.mode)?d.mode:mode;
+const merged=past.concat(remaining),nextQi=past.length;
+const curW=merged[nextQi];
+let draft=null;
+const a=d.draft;
+if(curW&&a&&a.mode===targetMode&&lookup(a.word)===curW&&typeof a.input==="string"){
+draft={kind:a.kind,typed:a.input.slice(0,160),hint:Number.isInteger(a.hint)?clamp(a.hint,0,curW.w.length):0,
+peek:a.peek===true,checked:a.checked===true,revealed:a.revealed===true,retry:typeof a.retry==="string"?a.retry.slice(0,160):""};
+if(a.kind==="quiz"&&draft.revealed&&Array.isArray(a.options)&&a.options.length===4&&new Set(a.options).size===4&&
+Number.isInteger(a.pick)&&a.pick>=0&&a.pick<4&&a.options.includes(curW.m)&&a.options.every(x=>typeof x==="string"&&x.length<=2048)){
+draft.options=a.options;draft.pick=a.pick;
+}else if(a.kind==="quiz")draft.revealed=false;
+}
+const hasDraft=!!(draft&&(draft.revealed||draft.checked||draft.typed||draft.retry||draft.hint>0||draft.peek));
+if(!done&&!d.qi&&!rl.length&&!hasDraft)return null;
+return {tier:targetTier,mode:targetMode,restored:merged,qi:nextQi,doneCnt:Math.max(done,d.qi),
+combo:count(d.combo),maxCombo:count(d.maxCombo),sw:list(d.sessionWrong),rl,oc,draft:hasDraft?draft:null};
 }catch(e){return null}
 }
 
@@ -2028,16 +2110,16 @@ const maskBar=!checked?`<div class="mask-mode-bar" role="radiogroup" aria-label=
 const slotsHtml=!checked?`<div id="letter-slots" class="letter-slots" aria-hidden="true">${renderLetterSlotsHTML(w.w,typed,CFG.dictMask,effHint)}</div>`:"";
 const topPart=curMode==="type"
 ?`<div class="xs" style="margin-top:4px">根据中文释义与例句语境拼写单词</div><div class="meaning-box" style="margin-top:6px;margin-bottom:6px">${renderMeaning(w.m)}</div>${w.ex?`<div class="cloze-preview" style="margin-top:4px;cursor:default">${makeCloze(w.ex,w.w,checked)}</div>`:""}${maskBar}${slotsHtml}`
-:`<div class="xs" style="margin-top:4px">听发音默写 · 模拟六级听力填空反应</div><button type="button" class="dict-wave-btn ${isPlayingW?'is-playing':''}" data-audio-key="${escH(w._lw)}" onclick="play('${esc(w.w)}')" aria-label="播放单词发音">${ic("volume",28)}</button><div class="sub">${posMatch?`词性：<b>${escH(posMatch[0])}</b> · `:""}共 ${w.w.length} 字符 · <button type="button" style="border:none;background:none;color:var(--brand);font-weight:600;cursor:pointer;padding:0;display:inline-flex;align-items:center;gap:3px" onclick="dictPeek=!dictPeek;render()">${dictPeek?`${ic("eyeOff",13)} 隐藏释义`:`${ic("eye",13)} 提示释义`}</button></div>${dictPeek||checked?`<div class="meaning-box" style="margin-top:6px;margin-bottom:4px;font-size:16px">${renderMeaning(w.m)}</div>`:""}${maskBar}${slotsHtml}`;
+:`<div class="xs" style="margin-top:4px">听发音默写 · 模拟六级听力填空反应</div><button type="button" class="dict-wave-btn ${isPlayingW?'is-playing':''}" data-audio-key="${escH(w._lw)}" onclick="listenAgain()" aria-label="播放单词发音">${ic("volume",28)}</button><div class="dict-replays"><button type="button" onclick="listenAgain(false,true)" title="F4">0.75× 慢听</button>${w.ex?'<button type="button" onclick="listenAgain(true)" title="F3">听例句</button>':""}</div><div class="sub">${posMatch?`词性：<b>${escH(posMatch[0])}</b> · `:""}共 ${w.w.length} 字符 · <button type="button" style="border:none;background:none;color:var(--brand);font-weight:600;cursor:pointer;padding:0;display:inline-flex;align-items:center;gap:3px" onclick="dictPeek=!dictPeek;checkpointStudy();render()">${dictPeek?`${ic("eyeOff",13)} 隐藏释义`:`${ic("eye",13)} 提示释义`}</button></div>${dictPeek||checked?`<div class="meaning-box" style="margin-top:6px;margin-bottom:4px;font-size:16px">${renderMeaning(w.m)}</div>`:""}${maskBar}${slotsHtml}`;
 
 cardBody=topPart+`<input id="ti" class="spell-input ${checked?(isRight?'right':'wrong'):''}" placeholder="${curMode==='type'?'输入英文拼写后按回车':'听音输入英文后按回车'}" value="${escH(typed)}" ${checked?'readonly':''} autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="单词拼写输入框">`+
 (checked?`<div class="reveal-zone tc">
 <div class="w-main" style="font-size:28px;color:${isRight?'var(--ok)':'var(--bad)'}">${escH(w.w)} <small class="ipa-txt">${escH(w.i||'')}</small></div>
-${!isRight&&typed?`<div class="xs" style="margin-top:6px">逐字母对比：<span style="font-family:var(--mono);letter-spacing:2px">${spellDiffHTML(w.w,typed)}</span></div>`:""}
+${!isRight&&typed?`<div class="xs" style="margin-top:6px">下划线为漏写，删除线为多写<br><span style="font-family:var(--mono);letter-spacing:2px">${spellDiffHTML(w.w,typed)}</span></div>`:""}
 ${!isRight?`<input id="retry-ti" class="spell-input" style="font-size:20px;min-height:44px;margin-top:8px" placeholder="跟打一遍正确拼写，或直接按空格继续…" value="${escH(retryTyped)}" autocomplete="off" autocapitalize="off" spellcheck="false">`:""}
 <div style="text-align:left;margin-top:8px">${renderStructuredDetails(w,pNote,"cf-preview",true)}</div>
 </div>`
-:`<div class="row" style="margin-top:12px;flex-wrap:wrap;justify-content:center">${curMode==='dict'?`<button type="button" class="btn subtle sm" onclick="play('${esc(w.w)}')">${ic("repeat",14)} 重播</button>`:""}<button type="button" class="btn subtle sm" onclick="giveHint()">${ic("bulb",14)} 提示 (H)</button><button type="button" class="btn subtle sm" onclick="checkType(true)">看答案</button><button type="button" class="btn sm" onclick="checkType(false)">核对</button></div>`);
+:`<div class="row spell-actions"><button type="button" class="btn subtle sm" onclick="giveHint()">${ic("bulb",14)} 提示</button><button type="button" class="btn subtle sm" onclick="checkType(true)">看答案</button><button type="button" class="btn sm" onclick="checkType(false)">核对</button></div>`);
 
 if(!checked){
 bottomBar=renderGrades(true,[
@@ -2070,7 +2152,7 @@ ${renderSegProgress(Q.length,qi,sessionOutcomes)}
 <button type="button" class="hud-btn" onclick="cycleStudyMode()" aria-label="切换练习题型，当前${mMeta.full}">${ic(mMeta.ic,13)} ${mMeta.short}</button>
 <button type="button" class="hud-btn" onclick="cycleAudioRate()" aria-label="切换语速，当前${CFG.audioRate}倍">${(CFG.audioRate||1).toFixed(1)}×</button>
 </div>
-<div class="study-stage">
+<div class="study-stage" data-mode="${curMode}">
 <div class="word-card ${cardBounce} ${(revealed||checked)?'is-revealed':''}" id="study-card" ${curMode==='card'&&!revealed?'onclick="reveal()"':''}>${cardInner}</div>
 <div>${bottomBar}<div class="xs tc kbd-desktop" style="margin-top:6px">空格 揭示/继续 · 1/2/3 评级 · R 单词发音 · E 例句发音 · H 提示 · M 斩词 · S 收藏 · U/← 撤销</div><div class="xs tc kbd-touch" style="margin-top:6px">${curMode==="card"&&!revealed?"轻点卡片或左右滑动揭示释义":!(revealed||checked)?(curMode==="quiz"?"选择最合适的释义":"输入单词后提交答案"):defaultPassGrade(w,curMode)>0?"左滑重记 · 右滑认识 · 下方可选模糊":"本次未答对，请在下方选择下一步"}</div></div>
 </div>`;
@@ -2078,18 +2160,19 @@ cardBounce="";bindStudySwipe();
 const ti=document.getElementById("ti");
 if(ti&&!checked){
 ti.oninput=e=>{
-typed=e.target.value;
+typed=e.target.value;scheduleDraft();
 const sl=document.getElementById("letter-slots");
 if(sl)sl.innerHTML=renderLetterSlotsHTML(w.w,typed,CFG.dictMask,Math.min(Math.max(1,w.w.length-1),hintLv));
 };
-ti.onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();e.stopPropagation();checkType(false)}};
+ti.onkeydown=e=>{if(!e.isComposing&&e.key==="Enter"){e.preventDefault();e.stopPropagation();checkType(false)}};
 ti.focus();
 try{const len=ti.value.length;ti.setSelectionRange(len,len)}catch(e){}
 }
 const rti=document.getElementById("retry-ti");
 if(rti){
-rti.oninput=e=>{retryTyped=e.target.value;if(isSpellMatch(retryTyped,w.w)){showToast("✅ 跟打正确，加深肌肉记忆！");grade(0)}};
+rti.oninput=e=>{retryTyped=e.target.value;scheduleDraft();if(!e.isComposing&&isSpellMatch(retryTyped,w.w)){showToast("✅ 跟打正确，加深肌肉记忆！");grade(0)}};
 rti.onkeydown=e=>{
+if(e.isComposing)return;
 if(e.key==="Enter"){
 e.preventDefault();e.stopPropagation();
 if(!retryTyped.trim()||isSpellMatch(retryTyped,w.w))grade(0);
@@ -2177,17 +2260,18 @@ Object.entries(MODE_META).map(([mk,mm])=>
 `</div>
 
 ${saved&&volatileSession?'<p class="sub" role="alert" style="color:var(--bad)">进度位置仅在当前页面保留，请勿刷新或关闭。</p>':""}
-${saved?`<div class="row resume-actions" style="gap:8px"><button type="button" class="btn f1" onclick="resumeSession()">${ic("play",15)} 继续上次进度（${saved.qi+1}/${saved.restored.length}）</button><button type="button" class="btn subtle sm" onclick="start(true)">新开一组</button></div>`
+${saved?`<div class="row resume-actions" style="gap:8px"><button type="button" class="btn f1" onclick="resumeSession()">${ic("play",15)} 继续上次进度（${saved.qi+1}/${saved.restored.length}）${saved.draft?.revealed?" · 待评分":saved.draft?.typed?" · 草稿":""}</button><button type="button" class="btn subtle sm" onclick="start(true)">新开一组</button></div>`
 :planCount>0?`<button type="button" class="btn" onclick="start(true)">开始今日背词 · ${planCount} 词 <small style="font-weight:500;opacity:.88;font-size:12.5px">约 ${estMins} 分钟</small></button>`
 :`<div class="box tc" style="padding:14px"><div style="font-size:15px;font-weight:700;color:var(--ok)">今日计划已全部清空</div><p class="xs" style="margin:4px 0 10px">本组待复习与计划新词均已完成。</p><button type="button" class="btn sm" style="width:100%" onclick="startExtra(10)">再加练 10 个高频词</button></div>`}
 
 <div class="micro-row">
-<button type="button" class="micro-btn" onclick="startMicro(5)">${ic("bolt",13)} 1分钟快刷 (5词)</button>
-<button type="button" class="micro-btn" onclick="startMicro(15)">${ic("target",13)} 课间轻学 (15词)</button>
+<button type="button" class="micro-btn" onclick="startMicro(5)">${ic("bolt",13)} 快刷 5 词</button>
+<button type="button" class="micro-btn" onclick="startMicro(15)">${ic("target",13)} 轻学 15 词</button>
+<button type="button" class="micro-btn" onclick="startListening()">${ic("headphone",14)} 听写 5 词</button>
 </div>
 
 <div class="quote-bar">
-<div id="home-quote" onclick="playSentence('${esc(qObj.q)}')" style="cursor:pointer" title="点击朗读英文名言"><q>${escH(qObj.q)}</q> — <span>${escH(qObj.a)}</span></div>
+<div id="home-quote" onclick="playSentence('${esc(qObj.q)}')" style="cursor:pointer" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}" title="点按朗读"><q>${escH(qObj.q)}</q> — <span>${escH(qObj.a)}</span></div>
 <button type="button" class="icon-btn" style="min-width:32px;min-height:32px" onclick="quoteOffset++;quoteRefresh()" aria-label="换一句名言">${ic("refresh",13)}</button>
 </div>
 </section>
@@ -2649,8 +2733,8 @@ ${hasCustomImg?`<button type="button" class="btn subtle sm" style="width:100%;ma
 <section class="box set-group">
 <h2 class="sec-title">语音包与发音设置</h2>
 <div class="set-row">
-<div><div class="set-lbl">例句语音包（${SENT_TOTAL} 句）</div><div class="set-desc" id="pack-txt">${packIsNative()?(function(){const st=packStateNow();if(st&&st.state==="downloading")return st.percent<0?"下载中…":(st.percent+"% · 已解压 "+st.unzip+" 句");if(st&&st.state==="error")return "下载失败："+escH(st.error||"请检查网络后重试");if(st&&st.ready===true)return "✅ 全部例句已离线 · 点右侧可重新下载更新";const c=Math.min(window.AndroidAudio.packCount(),SENT_TOTAL);if(c>0)return "已缓存 "+c+" 个音频（尚未完成当前版本整包校验） · 整包约 70MB";return "下载整包后，全部例句发音可离线播放"})():"网页版支持在线与系统语音朗读；整包离线下载仅安卓版提供"}</div></div>
-${packIsNative()?'<button type="button" class="btn subtle sm" onclick="downloadSentPack()">下载整包</button>':""}
+<div><div class="set-lbl">例句语音包（${SENT_TOTAL} 句）</div><div class="set-desc" id="pack-txt">${packIsNative()?(function(){const st=packStateNow();if(st&&st.state==="downloading")return st.percent<0?"下载中…":(st.percent+"% · 已解压 "+st.unzip+" 句");if(st&&st.state==="error")return "下载失败："+escH(st.error||"请检查网络后重试");if(st?.bundled)return "已内置全部例句和单词，断网可用";if(st&&st.ready===true)return "✅ 全部例句已离线 · 点右侧可重新下载更新";const c=Math.min(window.AndroidAudio.packCount(),SENT_TOTAL);if(c>0)return "已缓存 "+c+" 个音频（尚未完成当前版本整包校验） · 整包约 70MB";return "下载整包后，全部例句发音可离线播放"})():localVoices?"已内置全部例句和单词，断网可用":"网页版支持在线与系统语音朗读，可使用完整离线版"}</div></div>
+${packIsNative()&&!packStateNow()?.bundled?'<button type="button" class="btn subtle sm" onclick="downloadSentPack()">下载整包</button>':""}
 </div>
 ${packIsNative()?`<div class="pbar brand" style="margin-top:8px"><i id="pack-bar" style="width:${(function(){const st=packStateNow();if(st&&st.state==="downloading")return st.percent>0?st.percent:8;if(st&&st.state==="error")return 0;if(st&&st.ready===true)return 100;return 0})()}%"></i></div>`:""}
 <div class="set-row" style="margin-top:6px">
@@ -2707,6 +2791,9 @@ ${packIsNative()?`<div class="pbar brand" style="margin-top:8px"><i id="pack-bar
 </div><div>
 <section class="box set-group">
 <h2 class="sec-title">学习进度备份与恢复</h2>
+<div class="row" style="gap:8px"><button class="btn f1" type="button" onclick="exportFileP()">保存备份文件</button><button class="btn subtle f1" type="button" onclick="pickBackup()">从文件恢复</button></div>
+<input type="file" hidden id="backup-file" accept=".json,application/json,text/plain" onchange="importFileP(this)">
+<div class="xs" id="file-hint" role="status">仅保存学习进度与设置，不含壁纸和未完成的草稿。恢复前会先核对内容。</div>
 <button type="button" class="btn ghost" onclick="exportP()">${ic("copy",16)} 导出备份 JSON 到剪贴板</button>
 ${(function(){const cl=getCorruptBackups();return cl.length?`<div class="detail-block" style="margin-top:10px;border-color:var(--warn);background:var(--warn-soft)"><div class="xs" style="color:var(--warn-btn);font-weight:600;margin-bottom:6px">检测到上次异常重置前保留的原始损坏缓存副本，可导出至剪贴板与文本框以便排查或手动抢救：</div><button type="button" id="btn-export-corrupt" class="btn sm" style="width:100%;background:var(--card);color:var(--warn-btn);border:1.5px solid var(--warn)" onclick="exportCorruptBackup()">${ic("download",15)} 导出损坏缓存副本（${cl.length} 份）</button></div>`:"";})()}
 <textarea id="imp" placeholder="在此粘贴之前导出的备份 JSON，点击下方按钮即可无损恢复学习记录" style="width:100%;height:96px;margin-top:12px;padding:10px;border-radius:12px;border:1px solid var(--line-strong);background:var(--surface);font-size:var(--fs-xs)"></textarea>
@@ -3040,8 +3127,8 @@ if(studyBlocked())return;
 clearTimeout(window.__qzTimer);stopAudio();
 mode=md;safeSet("mode",md);
 if(Q[qi]&&(mode==="quiz"||resolveCardMode(Q[qi])==="quiz"))ensureQuizOpts(Q[qi]);
-revealed=false;checked=false;typed="";retryTyped="";quizPick=-1;hintLv=0;dictPeek=false;
-saveSession();render();
+revealed=false;checked=false;typed="";retryTyped="";quizPick=-1;hintLv=0;dictPeek=false;inlineGlossWord=null;
+stopAudio();saveSession();render();
 if(Q[qi]&&(mode==="dict"||resolveCardMode(Q[qi])==="dict"))play(Q[qi].w);
 }
 
@@ -3119,46 +3206,49 @@ navigator.mediaSession.setActionHandler("nexttrack",()=>commuteStepWord(1));
 navigator.mediaSession.setActionHandler("previoustrack",()=>commuteStepWord(-1));
 }catch(_){}
 }
+let playbackTicket=0,commuteEnd=null;
+window.cetPlaybackEnded=ticket=>{if(ticket===playbackTicket)commuteEnd?.()};
 function stopCommute(){
-commuteRunId++;
+playbackTicket++;commuteEnd=null;commuteRunId++;
 commutePlaying=false;commuteStep="idle";
 clearTimeout(commuteTimer);commuteTimer=null;
 stopAudio();releaseWakeLock();
 updateMediaSession(commuteList[commuteIdx]);
 }
-function runCommuteLoop(runId){
-if(runId!==commuteRunId||!commutePlaying||page!=="commute")return;
+function runCommuteLoop(runId,step="word1"){
+const active=()=>runId===commuteRunId&&commutePlaying&&page==="commute";
+if(!active())return;
 const w=commuteList[commuteIdx];
 if(!w){stopCommute();render();return}
-updateMediaSession(w);
-const rate=CFG.audioRate||1;
-commuteStep="word1";render();
-play(w.w);
+updateMediaSession(w);commuteStep=step;render();
+const sentence=step==="sent";
+if(sentence)playSentence(w.ex);else play(w.w);
+const ticket=++playbackTicket;
+let finished=false;
+const advance=()=>{
+if(finished||!active()||ticket!==playbackTicket)return;
+finished=true;commuteEnd=null;clearTimeout(commuteTimer);setPlayingKey("");
+const next=step==="word1"?"word2":step==="word2"&&commuteWithSent&&w.ex?"sent":null;
+if(!next){commuteStep="pause";render()}
 commuteTimer=setTimeout(()=>{
-if(runId!==commuteRunId||!commutePlaying)return;
-commuteStep="word2";render();
-play(w.w);
-commuteTimer=setTimeout(()=>{
-if(runId!==commuteRunId||!commutePlaying)return;
-if(commuteWithSent&&w.ex){
-commuteStep="sent";render();
-playSentence(w.ex);
-const sentMs=clamp(Math.round((w.ex.length*72+1200)/rate),2600,7200);
-commuteTimer=setTimeout(()=>{
-if(runId!==commuteRunId||!commutePlaying)return;
-commuteIdx=(commuteIdx+1)%commuteList.length;
-runCommuteLoop(runId);
-},sentMs);
+if(!active()||ticket!==playbackTicket)return;
+if(!next)commuteIdx=(commuteIdx+1)%commuteList.length;
+runCommuteLoop(runId,next||"word1");
+},next?450:1250);
+};
+commuteEnd=advance;
+const fallback=sentence?Math.max(5500,w.ex.length*95+1800):2500;
+const a=currentAudio;
+if(a?.addEventListener){
+a.addEventListener("ended",advance,{once:true});
+a.addEventListener("error",advance,{once:true});
+if(a.ended||a.error){advance();return}
+}else if(typeof window.AndroidAudio?.watchPlayback==="function"){
+window.AndroidAudio.watchPlayback(ticket);
 }else{
-commuteStep="pause";render();
-commuteTimer=setTimeout(()=>{
-if(runId!==commuteRunId||!commutePlaying)return;
-commuteIdx=(commuteIdx+1)%commuteList.length;
-runCommuteLoop(runId);
-},Math.round(1800/rate));
+commuteTimer=setTimeout(advance,fallback/(CFG.audioRate||1));return;
 }
-},Math.round(1600/rate));
-},Math.round(1350/rate));
+commuteTimer=setTimeout(advance,Math.max(45000,fallback*2));
 }
 function toggleCommutePlay(){
 if(studyBlocked())return;
@@ -3263,12 +3353,12 @@ w._ans=w._opts.indexOf(w.m);
 }
 function prepQuiz(list){if(Array.isArray(list))list.forEach(ensureQuizOpts)}
 
-function initStudyQueue(words){
+function initStudyQueue(words,practiceOnly=false){
 if(studyBlocked())return;
 if(!words||!words.length)return;
 clearTimeout(window.__qzTimer);stopAudio();touchActivity();
 Q=words.slice();qi=0;revealed=false;quizPick=-1;typed="";retryTyped="";checked=false;doneCnt=0;combo=0;maxCombo=0;hintLv=0;dictPeek=false;sessionWrong=[];sessionOutcomes=[];historyStack=[];relearnSet.clear();inlineGlossWord=null;
-Q.forEach(w=>{w._opts=null});
+Q.forEach(w=>{w._opts=null;if(practiceOnly)relearnSet.add(w.w)});
 if(resolveCardMode(Q[0])==="quiz")ensureQuizOpts(Q[0]);
 saveSession();page="study";window.page="study";render();
 if((CFG.auto||resolveCardMode(Q[0])==="dict")&&Q[0])play(Q[0].w);
@@ -3295,6 +3385,9 @@ initStudyQueue(q);showToast(`🔁 已开启 FSRS 复习队列（${q.length} 词�
 function startExtra(n){
 const p=pool(tier),un=p.filter(x=>!isLearned(x.w)).slice(0,n);
 initStudyQueue(un.length?un:shuffle(p.slice()).slice(0,n));
+}
+function startListening(){
+mode="dict";safeSet("mode",mode);startMicro(5);
 }
 function startMicro(n=5){
 const list=session(tier,"all").slice(0,n);
@@ -3323,8 +3416,10 @@ const sv=loadSavedSession();if(!sv){start(true);return}
 clearTimeout(window.__qzTimer);stopAudio();touchActivity();
 tier=sv.tier||tier;mode=sv.mode||mode;Q=sv.restored;qi=sv.qi||0;doneCnt=sv.doneCnt||0;combo=sv.combo||0;maxCombo=sv.maxCombo||0;sessionWrong=sv.sw||[];sessionOutcomes=sv.oc||[];
 relearnSet=new Set(Array.isArray(sv.rl)?sv.rl:[]);
-revealed=false;quizPick=-1;typed="";retryTyped="";checked=false;hintLv=0;dictPeek=false;inlineGlossWord=null;
-if(Q[qi]&&resolveCardMode(Q[qi])==="quiz")ensureQuizOpts(Q[qi]);
+const df=sv.draft;
+revealed=!!df?.revealed;quizPick=df?.options?df.pick:-1;typed=df?.typed||"";retryTyped=df?.retry||"";checked=!!df?.checked;hintLv=df?.hint||0;dictPeek=!!df?.peek;inlineGlossWord=null;
+if(df?.options&&Q[qi]){Q[qi]._opts=df.options.slice();Q[qi]._ans=df.options.indexOf(Q[qi].m)}
+else if(Q[qi]&&resolveCardMode(Q[qi])==="quiz")ensureQuizOpts(Q[qi]);
 page="study";window.page="study";render();
 if((CFG.auto||resolveCardMode(Q[qi])==="dict")&&Q[qi])play(Q[qi].w);
 }
@@ -3341,8 +3436,8 @@ if(t.length)initStudyQueue(t);
 function pauseStudy(){
 if(studyBlocked()){showToast("已暂停，未提交的操作仅在当前页面可重试");return}
 clearTimeout(window.__qzTimer);stopAudio();
-if(doneCnt>0&&qi<Q.length){
-const persisted=saveSession();
+if((doneCnt>0||relearnSet.size>0||currentDraft())&&qi<Q.length){
+const persisted=saveSession(true);
 closeModal();
 go("home");
 showToast(!persisted?"本轮位置仅在当前页面保留，请勿刷新或关闭":`⏸ 已暂存进度（第 ${qi+1}/${Q.length} 词），随时可继续`);
@@ -3391,7 +3486,7 @@ window.endStudyWithSummary=endStudyWithSummary;
 window.finishOrExitStudy=finishOrExitStudy;
 
 // 修复 #17：翻卡播放 sfx("flip")
-function reveal(){if(!revealed){revealed=true;sfx("flip");render()}}
+function reveal(){if(!revealed){revealed=true;checkpointStudy();sfx("flip");render()}}
 function previewWord(cw,targetId="cf-preview"){
 const tg=WORD_MAP.get(String(cw).toLowerCase()),bx=document.getElementById(targetId);if(!bx)return;
 if(tg){bx.innerHTML=`<b>${escH(tg.w)}</b> <span class="ipa-txt" style="font-size:11.5px">${escH(tg.i||'')}</span>：${escH(tg.m)}`;play(tg.w)}
@@ -3470,12 +3565,35 @@ currentAudioTimer=setTimeout(()=>setPlayingKey(""),1100);
 return ok;
 }catch(e){return false}
 }
-function play(w){
+function playBundled(key,label,rate){
+if(!key)return false;
+try{
+const a=new Audio("voice/"+key+".mp3");
+currentAudio=a;a.playbackRate=rate||CFG.audioRate||1;
+let failed=false;
+const fail=err=>{
+if(currentAudio!==a||failed||err?.name==="AbortError")return;
+failed=true;setPlayingKey("");
+showToast(err?.name==="NotAllowedError"?"点一下播放按钮即可收听":"无法读取本地发音，请检查语音目录");
+};
+a.onerror=fail;
+a.onplaying=()=>{if(currentAudio===a)setPlayingKey(label)};
+a.onended=()=>{if(currentAudio===a)setPlayingKey("")};
+a.play()?.catch(fail);return true;
+}catch(_){return false}
+}
+function listenAgain(sentence=false,slow=false){
+const w=Q[qi];if(!w)return;
+if(sentence&&w.ex)playSentence(w.ex);else play(w.w,slow);
+document.getElementById(checked?"retry-ti":"ti")?.focus({preventScroll:true});
+}
+function play(w,slow=false){
 if(!w)return;
 stopAudio();
 const raw=String(w).trim();
 if(raw.length>48){playLongSentence(raw);return}
-if(nativePlay(raw))return;
+if(slow&&typeof window.AndroidAudio?.playSlow==="function"&&window.AndroidAudio.playSlow(raw))return;
+if(nativePlay(raw)||playBundled(localVoices?.get(raw.toLowerCase()),raw.toLowerCase(),slow?.75:0))return;
 const cleanW=sanitizeAudioText(raw);
 if(!cleanW)return;
 if(audioOffline()){
@@ -3485,7 +3603,7 @@ return;
 const key=raw.toLowerCase();
 try{
 const a=new Audio(ttsUrl(cleanW));
-try{a.playbackRate=CFG.audioRate||1}catch(_){}
+try{a.playbackRate=slow?.75:CFG.audioRate||1}catch(_){}
 currentAudio=a;
 let started=false;
 currentAudioTimer=setTimeout(()=>{if(currentAudio===a&&!started){started=true;playTts(cleanW)}},2200);
@@ -3499,9 +3617,9 @@ if(p&&p.then)p.then(markOk).catch(()=>{if(currentAudio===a&&!started){started=tr
 }
 function playSentence(t){
 if(!t)return;
-const s=String(t).replace(/[\u00a0\u2000-\u200b\u3000]/g," ").replace(/^\.\.\.|\.\.\.$/g,"").trim();
+const s=sentenceText(t);
 if(!s)return;
-if(s.length>48||(/\s/.test(s)&&!WORD_MAP.has(s.toLowerCase()))){playLongSentence(s);return}
+if(localExamples?.has(s)||s.length>48||(/\s/.test(s)&&!WORD_MAP.has(s.toLowerCase()))){playLongSentence(s);return}
 play(s);
 }
 function ttsUrl(t,spd){spd=spd||3;return "https://fanyi.baidu.com/gettts?lan=en&text="+encodeURIComponent(t)+"&spd="+spd+"&source=web&per=0"}
@@ -3510,6 +3628,7 @@ function playLongSentence(s){
 stopAudio();
 const cleanS=String(s||"").replace(/[\u00a0\u2000-\u200b\u3000]/g," ").trim();
 if(!cleanS)return;
+if(playBundled(localExamples?.get(sentenceText(cleanS)),cleanS.toLowerCase()))return;
 try{
 if(window.AndroidAudio&&typeof window.AndroidAudio.sentencePlay==="function"){
 try{if(window.AndroidAudio.sentencePlay(cleanS))return}catch(e){}
@@ -3588,6 +3707,7 @@ function packStateNow(){try{return JSON.parse(window.AndroidAudio.packStatus())}
 function downloadSentPack(){
 if(!packIsNative())return;
 const st=packStateNow();
+if(st?.bundled)return;
 if(st&&st.state==="downloading"){showToast("正在下载中…");return}
 __packDoneToastShown=false;
 if(typeof window.AndroidAudio.downloadPackWithCount==="function")window.AndroidAudio.downloadPackWithCount(SENT_PACK_URL,SENT_TOTAL);
@@ -3726,7 +3846,7 @@ render();showToast("↩ 已回退到上一词，FSRS 状态已回滚");
 }
 function pick(i){
 const w=Q[qi];if(!w||revealed)return;
-quizPick=i;revealed=true;sfx("flip");play(w.w);render();
+quizPick=i;revealed=true;checkpointStudy();sfx("flip");play(w.w);render();
 if(CFG.quizAuto&&i===w._ans){clearTimeout(window.__qzTimer);window.__qzTimer=setTimeout(()=>grade(2),520)}
 }
 // 修复 #11：giveHint 保留用户已拼对的前缀，并在当前正确前缀基础上再多揭示 1 位
@@ -3740,15 +3860,15 @@ let matchLen=0;
 while(matchLen<cur.length&&matchLen<target.length&&cur[matchLen].toLowerCase()===target[matchLen].toLowerCase())matchLen++;
 hintLv=Math.min(maxReveal,Math.max(hintLv+1,matchLen+1));
 typed=target.slice(0,hintLv);
-render();
+checkpointStudy();render();
 }
 window.giveHint=giveHint;
 function checkType(gu){
-const w=Q[qi];if(!w)return;
+const w=Q[qi];if(!w||checked)return;
 const ti=document.getElementById("ti");
 if(ti&&!gu)typed=ti.value;
 if(gu)typed="";
-retryTyped="";checked=true;revealed=true;sfx("flip");play(w.w);render();
+retryTyped="";checked=true;revealed=true;checkpointStudy();sfx("flip");play(w.w);render();
 }
 
 // 物理跟手滑动 + 实时意图徽章（未揭示的 quiz/type/dict 禁止拖动）
@@ -3859,8 +3979,8 @@ if((e.ctrlKey||e.metaKey)&&!e.altKey&&e.key.toLowerCase()==="z"&&page==="study"&
 e.preventDefault();prevWord();return;
 }
 // 任何带修饰键的浏览器组合键一律放行（Ctrl+C/A/S/M/R 等绝不劫持）
-if(e.ctrlKey||e.metaKey||e.altKey)return;
-if(tg==="BUTTON"&&(e.key==="Enter"||e.key===" "))return;
+if(e.ctrlKey||e.metaKey||e.altKey||e.isComposing||e.repeat)return;
+if((tg==="BUTTON"||activeEl?.getAttribute?.("role")==="button")&&(e.key==="Enter"||e.key===" "))return;
 
 // 全局 `/` 快速搜索词库
 if(e.key==="/"&&tg!=="INPUT"&&tg!=="TEXTAREA"&&page!=="study"){
@@ -3885,6 +4005,7 @@ if(e.key==="Escape"||e.key===" "||e.code==="Space"||e.key==="Enter"){e.preventDe
 return;
 }
 const curM=resolveCardMode(Q[qi]);
+if(curM==="dict"&&["F2","F3","F4"].includes(e.key)){e.preventDefault();listenAgain(e.key==="F3",e.key==="F4");return}
 if(tg==="INPUT"||tg==="TEXTAREA"){
 if(e.key==="Escape"){activeEl.blur();pauseStudy();return}
 if(checked){
@@ -4029,15 +4150,42 @@ R("modal-root",`<div class="modal-mask" role="dialog" aria-modal="true" onclick=
 </div></div>`);
 }
 
-function exportP(){
+function buildBackupPayload(){
 const expCfg=Object.assign({},CFG);
-// 修复 #20：导出 JSON 不含 1MB wall_img，因此避免在新设备留下无图的 wall:"custom" 悬空态
 if(expCfg.wall==="custom")expCfg.wall="none";
 delete expCfg.wallImg;
-const j=JSON.stringify({srs:S,hist:H,cfg:expCfg,tier,mode,dstat:drillStats});
+return JSON.stringify({srs:S,hist:H,cfg:expCfg,tier,mode,dstat:drillStats});
+}
+function exportP(){
+const j=buildBackupPayload();
 const setImp=()=>{const el=document.getElementById("imp");if(el)el.value=j};
 setImp();
 copyText(j,()=>{msg="✅ 进度已复制到剪贴板，同时显示在上方文本框中";showToast("已复制备份 JSON");render();setImp()},()=>{msg="已生成备份 JSON，请全选复制上方文本框内容保存";render();setImp()});
+}
+function exportFileP(){
+const json=buildBackupPayload();
+const field=document.getElementById("imp");
+if(field)field.value=json;
+const note=document.getElementById("file-hint");
+if(note)note.textContent="备份内容也已填入下方文本框。如果未保存文件，可全选复制。";
+if(window.AndroidAudio?.exportBackup){window.AndroidAudio.exportBackup(json);return}
+try{
+const blob=new Blob([json],{type:"application/json;charset=utf-8"});
+const url=URL.createObjectURL(blob),a=document.createElement("a");
+a.href=url;a.download="cet6-"+Date.now()+".json";
+document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);
+}catch(_){showToast("无法保存文件，请使用文本导出")}
+}
+function pickBackup(){
+if(window.AndroidAudio?.importBackup)window.AndroidAudio.importBackup();
+else document.getElementById("backup-file").click();
+}
+async function importFileP(input){
+const file=input.files?.[0];input.value="";
+if(!file)return;
+if(file.size>5*1024*1024){showToast("请选择 5 MB 以内的备份");return}
+try{const raw=await file.text();if(page==="set"&&input.isConnected)importP(raw)}
+catch(_){showToast("读取失败，请检查文件后重试")}
 }
 const CFG_WHITELIST=new Set(["daily","examDate","auto","cloze","scenic","incBook","quizAuto","sfx","onlineAudio","examClamp","audioRate","dictMask","theme","wall","wallA","uiA","_v2ui","_v3ui"]);
 const BAD_KEYS=new Set(["__proto__","constructor","prototype"]);
@@ -4045,9 +4193,14 @@ function isFiniteIn(v,lo,hi){return typeof v==="number"&&Number.isFinite(v)&&v>=
 function validateImportPayload(o){
 if(!o||typeof o!=="object"||Array.isArray(o))return {ok:false,err:"备份格式不正确：根节点必须是 JSON 对象"};
 if(!o.srs||typeof o.srs!=="object"||Array.isArray(o.srs))return {ok:false,err:"备份格式不正确：缺少有效的 srs 字段"};
+if(["v","version","schema","schemaVersion","format","formatVersion","backupVersion"].some(k=>Object.prototype.hasOwnProperty.call(o,k)))
+return {ok:false,err:"备份版本不兼容，请使用本应用导出的进度"};
+if(o.tier!==undefined&&!TIERS.some(t=>t[0]===o.tier))return {ok:false,err:"备份中的词库分组不兼容"};
+if(o.mode!==undefined&&(typeof o.mode!=="string"||!Object.prototype.hasOwnProperty.call(MODE_META,o.mode)))return {ok:false,err:"备份中的学习模式不兼容"};
 const nextS={};
 for(const k of Object.keys(o.srs)){
-if(!k||BAD_KEYS.has(k))return {ok:false,err:"备份包含非法词条键名"};
+const mapped=WORD_MAP.get(k.toLowerCase());
+if(!k||(BAD_KEYS.has(k)&&mapped?.w!=="prototype"))return {ok:false,err:"备份包含非法词条键名"};
 const rec=o.srs[k];
 if(!rec||typeof rec!=="object"||Array.isArray(rec))return {ok:false,err:`词条 "${k}" 格式无效`};
 if(!isFiniteIn(rec.iv,0,36500))return {ok:false,err:`词条 "${k}" 的 iv 数值无效`};
@@ -4116,7 +4269,7 @@ const nextMode=(o.mode&&["smart","card","quiz","type","dict"].includes(o.mode))?
 let nextDstat=null;
 if(o.dstat!==undefined){
 if(!o.dstat||typeof o.dstat!=="object"||Array.isArray(o.dstat))return {ok:false,err:"备份格式不正确：dstat 必须是对象"};
-if(!isFiniteIn(o.dstat.ok,0,1e7)||!isFiniteIn(o.dstat.fuzzy,0,1e7)||!isFiniteIn(o.dstat.bad,0,1e7))return {ok:false,err:"备份格式不正确：dstat 数值无效"};
+if(![o.dstat.ok,o.dstat.fuzzy,o.dstat.bad].every(Number.isInteger)||!isFiniteIn(o.dstat.ok,0,1e7)||!isFiniteIn(o.dstat.fuzzy,0,1e7)||!isFiniteIn(o.dstat.bad,0,1e7))return {ok:false,err:"备份格式不正确：dstat 数值无效"};
 nextDstat={ok:Math.round(o.dstat.ok),fuzzy:Math.round(o.dstat.fuzzy),bad:Math.round(o.dstat.bad)};
 }
 return {ok:true,data:{srs:nextS,hist:nextH,cfg:nextCfg,tier:nextTier,mode:nextMode,dstat:nextDstat,wallImg:legacyWallImg}};
@@ -4256,14 +4409,36 @@ if(page!=="home"){go("home");return "nav"}
 }catch(e){}
 return "exit";
 };
+function commitStorage(writes){
+let undo=[];
+try{
+const before=new Map(writes.map(([k])=>[k,localStorage.getItem(k)]));
+for(const [k,v] of writes){
+if(v===before.get(k))continue;
+if(v===null)localStorage.removeItem(k);else localStorage.setItem(k,v);
+undo.push([k,before.get(k)]);
+if(localStorage.getItem(k)!==v)throw new Error("verify "+k);
+}
+return "ok";
+}catch(_){
+let restored=true;
+for(const [k,v] of undo.reverse()){
+try{
+if(v===null)localStorage.removeItem(k);else localStorage.setItem(k,v);
+if(localStorage.getItem(k)!==v)restored=false;
+}catch(_){restored=false}
+}
+return restored?"aborted":"partial";
+}
+}
 function confirmReset(){
 if(studyBlocked())return false;
-protectedCorruptKeys.clear();
+const result=commitStorage([["srs","{}"],["hist","{}"],["dstat",null]]);
+if(result!=="ok"){closeModal(true);showToast(result==="partial"?"部分数据回滚失败，请导出进度":"无法清空，原进度未变");return false}
+for(const k of ["srs","hist","dstat"]){protectedCorruptKeys.delete(k);saveFailKeys[k]=false}
 S={};H={};drillStats={ok:0,fuzzy:0,bad:0};drillRound={ok:0,fuzzy:0,bad:0};drillGradedInRound=0;
 Q=[];qi=0;doneCnt=0;combo=0;maxCombo=0;sessionWrong=[];sessionOutcomes=[];historyStack=[];relearnSet.clear();
-safeDel("dstat");
-clearSavedSession();
-save();closeModal(true);showToast("已清空所有学习记录");
+clearSavedSession();updateSaveBanner();closeModal(true);showToast("已清空所有学习记录");return true;
 }
 
 // 跨天温柔衔接：绝不打断正在深夜背词的用户队列

@@ -1,5 +1,5 @@
 // 此行由 node scripts/pwa.mjs 根据静态文件和本脚本生成。
-const BUILD = {"version":"2f2d8a8907f5653efb480c4cadaf7ef213ae6f5aa1cff0c0a6028a966d4d1bae","hashes":{"index.html":"e54f9a5f9b54b5be9f46b56fbb3fe778c137cd168bb986cb74078034936c04d5","data.js":"86bca588d7d34cca1c6368e60c88477108b8a9ce0680e103090664223833e8bc","manifest.webmanifest":"694cc19a595df65171d96e2b66e3fe62494ac93edbcf25bd0254b4a6dc14d6f9","icon-192.png":"4dbb2a7d9bdb8514f1f034e79ff6efe8401de4d0a3f7bb9990edea5d02adaad4","icon-512.png":"fb5eb1925b894913767fb0758b2a142e0921c70cf8105a3924e6a7e253e12fd8"}};
+const BUILD = {"version":"225e2f166672249d4d50858e04b6d9f0584a2e0f309c19a4876eef1d920862fe","hashes":{"index.html":"f30c6788099aa9a6a6da1cf963de4f6ec67f55d0c3354352c66e0aa979c9b20a","data.js":"86bca588d7d34cca1c6368e60c88477108b8a9ce0680e103090664223833e8bc","manifest.webmanifest":"694cc19a595df65171d96e2b66e3fe62494ac93edbcf25bd0254b4a6dc14d6f9","icon-192.png":"4dbb2a7d9bdb8514f1f034e79ff6efe8401de4d0a3f7bb9990edea5d02adaad4","icon-512.png":"fb5eb1925b894913767fb0758b2a142e0921c70cf8105a3924e6a7e253e12fd8"}};
 
 const scope = self.registration.scope;
 const prefix = "cet6-words:shell:" + encodeURIComponent(scope) + ":";
