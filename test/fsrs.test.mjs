@@ -656,7 +656,7 @@ test("v3.8 静态卫生检查：零特殊 Unicode 空格、零外部 CDN/字体�
   assert.equal(vm.runInContext("drillRound.ok", ctx), 0, "drillRound should reset after completing full round");
 });
 
-test("v3.8.3 应用及 v3.8.2 语音包版本一致性、首项异常快照保留与无遮挡样式检查", () => {
+test("v3.8.4 应用及 v3.8.2 语音包版本一致性、首项异常快照保留与无遮挡样式检查", () => {
   const ktPath = path.resolve(__dirname, "../app/src/main/java/com/wcx/mywords/MainActivity.kt");
   const gradlePath = path.resolve(__dirname, "../app/build.gradle.kts");
 
@@ -677,8 +677,8 @@ test("v3.8.3 应用及 v3.8.2 语音包版本一致性、首项异常快照保�
   }
   if (fs.existsSync(gradlePath)) {
     const gRaw = fs.readFileSync(gradlePath, "utf8");
-    assert.match(gRaw, /versionCode\s*=\s*32/);
-    assert.match(gRaw, /versionName\s*=\s*"3\.8\.3"/);
+    assert.match(gRaw, /versionCode\s*=\s*33/);
+    assert.match(gRaw, /versionName\s*=\s*"3\.8\.4"/);
     assert.match(gRaw, /destinationDir\.mkdirs\(\)/);
     assert.match(gRaw, /dependsOn\(syncWebDocs\)/);
     assert.match(gRaw, /dependsOn\("verifyWebDocs"\)/);
