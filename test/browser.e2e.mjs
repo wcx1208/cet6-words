@@ -85,7 +85,7 @@ async function layout(page, label) {
     const issues = [];
     if (document.documentElement.scrollWidth > innerWidth) issues.push("page overflow");
     for (const el of document.querySelectorAll(
-      ".home-layout,.mode-dock,.study-meta,.study-hud,.seg-pbar,.word-card,.grade-bar,.grade-btn,.hud-btn,#shell-status,.resume-actions,.mask-mode-bar"
+      ".home-layout,.mode-dock,.study-meta,.study-hud,.seg-pbar,.word-card,.grade-bar,.grade-btn,.hud-btn,#shell-status,.resume-actions,.mask-mode-bar,.score-diag-box,.score-preset-row,.score-custom-panel,.score-axis-wrap"
     )) {
       if (!el.offsetWidth) continue;
       const r = el.getBoundingClientRect();
@@ -122,6 +122,18 @@ async function ui(width, height) {
     await p.getByRole("button", { name: "偏好" }).tap();
     await p.getByRole("status").filter({ hasText: "可断网重开" }).waitFor();
     await layout(p, width + " settings");
+    await p.getByRole("button", { name: "诊断" }).tap();
+    await p.locator("#score-preset-425").tap();
+    assert.equal(await p.locator("#stat-score-title-num").textContent(), "425");
+    await p.locator("#score-preset-600").tap();
+    assert.equal(await p.locator("#stat-score-title-num").textContent(), "600");
+    await p.locator("#score-custom-toggle").tap();
+    await p.locator("#stat-target-input").fill("580");
+    await p.locator("#stat-target-input").dispatchEvent("change");
+    assert.equal(await p.locator("#stat-score-title-num").textContent(), "580");
+    await p.locator("#score-preset-550").tap();
+    await p.locator("#score-custom-toggle").tap();
+    await layout(p, width + " stat");
     await p.getByRole("button", { name: "今日", exact: true }).tap();
     const card = p.getByRole("radio", { name: "认词" });
     await card.tap();

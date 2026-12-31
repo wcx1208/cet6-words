@@ -1557,3 +1557,85 @@ test("Android 专属爱丽丝壁纸：网页端隐藏且零文件占用，原生
   });
   assert.equal(existingEnv.ctx.CFG.wall, "mint");
 });
+
+test("目标分与参考起点分：默认值、边界裁剪、base<target 约束、导入白名单与老备份兼容", () => {
+  // 1) Fresh config defaults
+  const fresh = createFakeDom();
+  assert.equal(fresh.ctx.CFG.targetScore, 550);
+  assert.equal(fresh.ctx.CFG.baseScore, 400);
+  assert.ok(fresh.ctx.CFG.baseScore < fresh.ctx.CFG.targetScore);
+
+  // 2) Legacy backup without targetScore/baseScore falls back cleanly
+  const legacyEnv = createFakeDom({ cfg: JSON.stringify({ daily: 25, theme: "light" }) });
+  assert.equal(legacyEnv.ctx.CFG.targetScore, 550);
+  assert.equal(legacyEnv.ctx.CFG.baseScore, 400);
+  assert.equal(legacyEnv.ctx.importP(JSON.stringify({ srs: { ability: { iv: 2, r: 1, due: 1 } }, cfg: { daily: 30 } })), true);
+  assert.equal(legacyEnv.ctx.confirmImportP(), true);
+  assert.equal(legacyEnv.ctx.CFG.daily, 30);
+  assert.equal(legacyEnv.ctx.CFG.targetScore, 550);
+  assert.equal(legacyEnv.ctx.CFG.baseScore, 400);
+
+  // 3) Out-of-bounds values clamped & baseScore < targetScore always enforced
+  const clamped = createFakeDom({ cfg: JSON.stringify({ targetScore: 999, baseScore: 10 }) });
+  assert.equal(clamped.ctx.CFG.targetScore, 710);
+  assert.equal(clamped.ctx.CFG.baseScore, 200);
+  const inverted = createFakeDom({ cfg: JSON.stringify({ targetScore: 425, baseScore: 520 }) });
+  assert.equal(inverted.ctx.CFG.targetScore, 425);
+  assert.equal(inverted.ctx.CFG.baseScore, 400);
+  assert.ok(inverted.ctx.CFG.baseScore < inverted.ctx.CFG.targetScore);
+
+  // 4) Invalid non-numeric values fall back safely
+  const badTypes = createFakeDom({ cfg: JSON.stringify({ targetScore: "600px", baseScore: null }) });
+  assert.equal(badTypes.ctx.CFG.targetScore, 550);
+  assert.equal(badTypes.ctx.CFG.baseScore, 400);
+
+  // 5) Import validation: valid target/base accepted, invalid ignored, inverted base fixed
+  const imp = createFakeDom();
+  assert.equal(imp.ctx.importP(JSON.stringify({
+    srs: { ability: { iv: 2, r: 1, due: 1 } },
+    cfg: { targetScore: 600, baseScore: 430 },
+  })), true);
+  assert.equal(imp.ctx.confirmImportP(), true);
+  assert.equal(imp.ctx.CFG.targetScore, 600);
+  assert.equal(imp.ctx.CFG.baseScore, 430);
+
+  assert.equal(imp.ctx.importP(JSON.stringify({
+    srs: { ability: { iv: 2, r: 1, due: 1 } },
+    cfg: { targetScore: 100, baseScore: 900 },
+  })), true);
+  assert.equal(imp.ctx.confirmImportP(), true);
+  assert.equal(imp.ctx.CFG.targetScore, 600);
+  assert.equal(imp.ctx.CFG.baseScore, 430);
+
+  assert.equal(imp.ctx.importP(JSON.stringify({
+    srs: { ability: { iv: 2, r: 1, due: 1 } },
+    cfg: { targetScore: 425, baseScore: 425 },
+  })), true);
+  assert.equal(imp.ctx.confirmImportP(), true);
+  assert.equal(imp.ctx.CFG.targetScore, 425);
+  assert.equal(imp.ctx.CFG.baseScore, 400);
+
+  // 6) Setter persistence & live diagnostics rendering without hardcoded 345/600
+  const uiEnv = createFakeDom();
+  uiEnv.ctx.go("stat");
+  assert.match(uiEnv.elements.get("main").innerHTML, /六级 <span id="stat-score-title-num">550<\/span> 分词汇战力诊断/);
+  assert.equal(uiEnv.elements.get("main").innerHTML.includes("基线 345"), false);
+  uiEnv.ctx.setTargetScore(600);
+  assert.equal(uiEnv.ctx.CFG.targetScore, 600);
+  assert.equal(JSON.parse(uiEnv.store.get("cfg")).targetScore, 600);
+  uiEnv.ctx.setTargetScore(425);
+  assert.equal(uiEnv.ctx.CFG.targetScore, 425);
+  assert.ok(uiEnv.ctx.CFG.baseScore < 425);
+  uiEnv.ctx.setBaseScore(600);
+  assert.equal(uiEnv.ctx.CFG.baseScore, 424);
+  const ms425 = uiEnv.ctx.buildScoreMilestones(400, 425);
+  assert.equal(ms425[0].v, 400);
+  assert.equal(ms425.at(-1).v, 425);
+  const ms600 = uiEnv.ctx.buildScoreMilestones(400, 600);
+  assert.equal(ms600[0].v, 400);
+  assert.equal(ms600.at(-1).v, 600);
+  assert.ok(ms600.some((n) => n.v === 425));
+  uiEnv.ctx.go("set");
+  assert.match(uiEnv.elements.get("main").innerHTML, /id="set-target-slider"/);
+  assert.match(uiEnv.elements.get("main").innerHTML, /id="set-base-slider"/);
+});

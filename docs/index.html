@@ -15,9 +15,9 @@ if (/^https?:$/.test(location.protocol) && !window.AndroidAudio) {
   }
 }
 </script>
-<meta name="description" content="六级600分备考背单词应用：6081词例句语境、FSRS-6间隔重复调度、智能递进与四种学习模式、磨耳朵随身听、易混双词对决、翻译特训与写作句型库。">
+<meta name="description" content="六级备考背单词应用：6081词例句语境、FSRS-6间隔重复调度、目标分425-710自由调节、智能递进与四种学习模式、磨耳朵随身听、易混双词对决、翻译特训与写作句型库。">
 <meta property="og:title" content="我的六级单词">
-<meta property="og:description" content="六级600分备考背单词应用：6081词例句语境、FSRS-6间隔重复调度、智能递进与四种学习模式、磨耳朵随身听、易混双词对决、翻译特训与写作句型库。">
+<meta property="og:description" content="六级备考背单词应用：6081词例句语境、FSRS-6间隔重复调度、目标分425-710自由调节、智能递进与四种学习模式、磨耳朵随身听、易混双词对决、翻译特训与写作句型库。">
 <style>
 :root{
 color-scheme:light;
@@ -448,6 +448,53 @@ html.dark .hm-cell[data-lv="4"]{background:var(--ok)}
 .seg-btn{min-height:34px;padding:0 10px;border:none;border-radius:8px;background:transparent;color:var(--sub);font-size:13px;font-weight:600;cursor:pointer;white-space:nowrap}
 .seg-btn.on{background:var(--card);color:var(--brand);font-weight:700;box-shadow:0 1px 4px rgba(0,0,0,.09)}
 
+/* 目标分快捷预设与动态里程碑轴（Liquid Glass / iOS） */
+.score-diag-box{background:var(--surface);padding:13px 14px;border-radius:16px;margin-bottom:12px;border:1px solid var(--line)}
+.score-preset-row{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px;margin:0 0 10px}
+.score-preset-row.compact{grid-template-columns:repeat(4,minmax(0,1fr));margin:6px 0 8px}
+.score-pill{min-height:38px;padding:4px 4px;border-radius:var(--r-pill);border:1px solid var(--line-strong);background:var(--card);color:var(--ink-2);font-size:12px;font-weight:700;line-height:1.15;cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:center;font-variant-numeric:tabular-nums;transition:transform 150ms var(--spring),background-color 180ms var(--ease),border-color 180ms var(--ease),color 180ms var(--ease),box-shadow 180ms var(--ease)}
+.score-pill small{font-size:9.5px;font-weight:600;opacity:.8;margin-top:1px;white-space:nowrap}
+.score-pill:active{transform:scale(.95)}
+.score-pill.on{background:var(--brand);border-color:var(--brand);color:#FFF;box-shadow:0 3px 10px -1px var(--brand-glow)}
+.score-pill.on small{opacity:.94}
+html.dark .score-pill.on{background:#2563EB;border-color:#3B82F6;color:#FFF;box-shadow:0 3px 12px -1px rgba(37,99,235,.42)}
+.score-pill.is-custom{font-size:11.5px;padding:4px 2px}
+.score-pill.is-custom.is-open{background:var(--brand-soft);border-color:var(--brand);color:var(--brand);box-shadow:none}
+.score-pill.is-custom.on{background:var(--brand);border-color:var(--brand);color:#FFF;box-shadow:0 3px 10px -1px var(--brand-glow)}
+html.dark .score-pill.is-custom.is-open{background:var(--brand-soft);border-color:#60A5FA;color:#93C5FD;box-shadow:none}
+html.dark .score-pill.is-custom.on{background:#2563EB;border-color:#3B82F6;color:#FFF;box-shadow:0 3px 12px -1px rgba(37,99,235,.42)}
+.score-custom-panel{background:var(--card);border:1px solid var(--line);border-radius:13px;padding:10px 12px;margin:0 0 12px;display:flex;flex-direction:column;gap:8px;animation:fadeIn 160ms var(--ease)}
+.score-ctrl-row{display:flex;align-items:center;gap:8px}
+.score-ctrl-lbl{font-size:var(--fs-xs);color:var(--sub);font-weight:600;min-width:56px;white-space:nowrap}
+.score-ctrl-lbl.is-num{min-width:28px;font-variant-numeric:tabular-nums;font-weight:500}
+.score-ctrl-row input[type=range]{flex:1;min-width:0;accent-color:var(--brand);height:26px;cursor:pointer}
+.score-num-inp{width:62px;min-height:32px;padding:0 6px;border-radius:9px;border:1px solid var(--line-strong);background:var(--surface);font-size:13px;font-weight:700;text-align:center;font-variant-numeric:tabular-nums;color:var(--ink)}
+.score-axis-wrap{position:relative;margin:10px 0 8px;padding:22px 10px 18px}
+.score-axis-track{position:relative;height:6px;border-radius:var(--r-pill);background:var(--hairline)}
+.score-axis-fill{position:absolute;left:0;top:0;bottom:0;border-radius:var(--r-pill);background:linear-gradient(90deg,var(--brand-2),var(--brand));transition:width 360ms var(--ease)}
+.score-axis-dot{position:absolute;top:50%;width:14px;height:14px;border-radius:50%;background:var(--brand);border:2.5px solid #FFF;box-shadow:0 2px 8px var(--brand-glow);transform:translate(-50%,-50%);transition:left 360ms var(--ease);z-index:3;pointer-events:none}
+.score-node{position:absolute;top:50%;transform:translate(-50%,-50%);width:9px;height:9px;border-radius:50%;background:var(--card);border:1.5px solid var(--sub);z-index:2;transition:left 360ms var(--ease),border-color 220ms var(--ease),background-color 220ms var(--ease)}
+.score-node.passed{border-color:var(--brand);background:var(--brand-soft)}
+.score-node.is-passline{border-color:var(--ok)}
+.score-node.is-target{border-color:var(--brand)}
+.score-node-num{position:absolute;top:-22px;left:50%;transform:translateX(-50%);font-size:11px;font-weight:700;color:var(--sub);font-variant-numeric:tabular-nums;white-space:nowrap;transition:color 220ms var(--ease)}
+.score-node.is-passline .score-node-num{color:var(--ok)}
+.score-node.is-target .score-node-num{color:var(--brand)}
+.score-node-tag{position:absolute;top:12px;left:50%;transform:translateX(-50%);font-size:9.5px;font-weight:600;color:var(--sub);white-space:nowrap}
+.score-node.is-passline .score-node-tag{color:var(--ok)}
+.score-node.is-target .score-node-tag{color:var(--brand)}
+.score-node.is-start .score-node-num,.score-node.is-start .score-node-tag{transform:translateX(-18%)}
+.score-node.is-end .score-node-num,.score-node.is-end .score-node-tag{transform:translateX(-82%)}
+.score-readout-row{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:4px}
+.score-stage-msg{font-size:var(--fs-xs);font-weight:600;margin-top:6px;line-height:1.45}
+@media (max-width:400px){
+.score-preset-row{gap:4px}
+.score-pill{min-height:36px;font-size:11.5px;padding:3px 2px}
+.score-pill small{font-size:9px}
+.score-axis-wrap{padding:22px 8px 18px}
+.score-ctrl-lbl{min-width:50px}
+}
+
 /* 底部悬浮 iOS Tab Bar（徽章绝不遮挡星标） */
 nav.botnav{position:fixed;bottom:calc(10px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);width:calc(100% - 24px);max-width:500px;z-index:30;background:var(--glass);backdrop-filter:var(--blur);-webkit-backdrop-filter:var(--blur);border:1px solid var(--glass-line);border-radius:24px;box-shadow:var(--shadow-lg);padding:4px 6px}
 .botnav-inner{min-height:54px;display:grid;grid-template-columns:repeat(5,1fr);gap:4px}
@@ -574,7 +621,7 @@ body[data-page="study"] main#main{max-width:960px;padding-block:5px}
 <h1 class="brand-title">我的六级单词</h1>
 </div>
 <div class="row">
-<button type="button" class="top-meta-pill" id="top-plan-pill" onclick="openPlanModal()" aria-label="查看或调整备考计划">600分计划</button>
+<button type="button" class="top-meta-pill" id="top-plan-pill" onclick="openPlanModal()" aria-label="查看或调整备考计划">备考计划</button>
 <button type="button" class="icon-btn" id="theme-quick" onclick="cycleTheme()" aria-label="切换明暗主题"></button>
 </div>
 </header>
@@ -681,7 +728,178 @@ return `<svg class="ic${cls?" "+cls:""}" style="width:${size}px;height:${size}px
 }
 function eqIcon(){return `<span class="eq-bars" aria-hidden="true"><i></i><i></i><i></i><i></i></span>`}
 
-const TARGET_SCORE=600;
+const DEFAULT_TARGET_SCORE=550,DEFAULT_BASE_SCORE=400,TARGET_MIN=425,TARGET_MAX=710,BASE_MIN=200,BASE_MAX=650;
+const SCORE_PRESETS=[[425,"过线"],[500,"稳过"],[550,"高分"],[600,"冲刺"]];
+let scoreCustomOpen=false;
+function normalizeScores(cfgObj){
+if(!cfgObj||typeof cfgObj!=="object")return cfgObj;
+const rawT=cfgObj.targetScore;
+const t=(typeof rawT==="number"&&Number.isFinite(rawT))?Math.round(rawT):DEFAULT_TARGET_SCORE;
+cfgObj.targetScore=Math.min(TARGET_MAX,Math.max(TARGET_MIN,t));
+const rawB=cfgObj.baseScore;
+const b=(typeof rawB==="number"&&Number.isFinite(rawB))?Math.round(rawB):DEFAULT_BASE_SCORE;
+cfgObj.baseScore=Math.min(BASE_MAX,Math.max(BASE_MIN,b));
+if(cfgObj.baseScore>=cfgObj.targetScore){
+cfgObj.baseScore=Math.max(BASE_MIN,Math.min(BASE_MAX,cfgObj.targetScore-25));
+}
+return cfgObj;
+}
+function buildScoreMilestones(base,target){
+const span=Math.max(1,target-base);
+const pctOf=v=>Math.max(0,Math.min(100,(v-base)/span*100));
+const midCands=[];
+if(base<425&&target>425){
+const p=pctOf(425);
+if(p>=12&&p<=86)midCands.push({v:425,tag:p>=12&&p<=84?"过线":"",kind:"passline"});
+}
+for(const std of [450,480,500,550,600,650]){
+if(std>base&&std<target)midCands.push({v:std,tag:"",kind:"mid"});
+}
+midCands.sort((a,b)=>{
+if(a.kind==="passline")return -1;
+if(b.kind==="passline")return 1;
+return a.v-b.v;
+});
+const kept=[{v:base,pct:0,tag:"起点",kind:"start"}];
+for(const c of midCands){
+const p=pctOf(c.v);
+const minStartGap=c.kind==="passline"?12:17;
+if(p<minStartGap||p>89)continue;
+if(kept.every(k=>Math.abs(pctOf(k.v)-p)>=(k.kind==="start"?minStartGap:17))&&Math.abs(100-p)>=16&&kept.length<4){
+kept.push({v:c.v,pct:p,tag:c.tag,kind:c.kind});
+}
+}
+kept.push({v:target,pct:100,tag:"目标",kind:"target"});
+kept.sort((a,b)=>a.v-b.v);
+return kept;
+}
+function computeScoreDiag(byTierObj){
+const bt=byTierObj||computeDashboardStats().byTier;
+const target=CFG.targetScore,base=CFG.baseScore;
+const span=Math.max(1,target-base);
+const wCap=Math.max(1,bt.C.total+bt.B.total+bt.T.total*0.7+bt.J.total*0.4);
+const wPts=(bt.C.started*0.5+bt.C.mast*0.5)+(bt.B.started*0.5+bt.B.mast*0.5)+((bt.T.started*0.5+bt.T.mast*0.5)*0.7)+((bt.J.started*0.5+bt.J.mast*0.5)*0.4);
+const ratio=Math.min(1,Math.max(0,wPts/wCap));
+const estScore=Math.min(target,Math.round(base+span*ratio));
+const scoreGap=Math.max(0,target-estScore);
+const progressPct=Math.max(0,Math.min(100,(estScore-base)/span*100));
+let stageMsg="";
+if(scoreGap===0)stageMsg=`已达 ${target} 分词汇线，继续巩固更稳妥`;
+else if(estScore<425&&target>=425)stageMsg=`先稳攻核心词跨过 425 过线门槛，距目标约 ${scoreGap} 分`;
+else if(scoreGap<=40)stageMsg=`距 ${target} 分目标仅差约 ${scoreGap} 分，保持节奏即可冲线`;
+else if(target>=600)stageMsg=`高阶冲刺中，距 ${target} 分目标还差约 ${scoreGap} 分`;
+else stageMsg=`稳步推进中，距 ${target} 分目标还差约 ${scoreGap} 分`;
+const milestones=buildScoreMilestones(base,target);
+return{target,base,span,estScore,scoreGap,progressPct,stageMsg,milestones};
+}
+function updateTopPlanPill(){
+const topPill=document.getElementById("top-plan-pill");
+if(!topPill)return;
+const sp=getSmartPlan(tier);
+topPill.innerHTML=`${ic("target",14)} 目标 ${CFG.targetScore} · <b>${sp.daysLeft}</b>天`;
+}
+function renderScoreAxisHTML(diag){
+const nodesHtml=diag.milestones.map(nd=>{
+const cls=["score-node",nd.kind==="start"?"is-start":"",nd.kind==="target"?"is-target is-end":"",nd.kind==="passline"?"is-passline":"",diag.estScore>=nd.v?"passed":""].filter(Boolean).join(" ");
+return `<span class="${cls}" style="left:${nd.pct.toFixed(1)}%"><span class="score-node-num">${nd.v}</span>${nd.tag?`<span class="score-node-tag">${nd.tag}</span>`:""}</span>`;
+}).join("");
+return `<div class="score-axis-track"><div class="score-axis-fill" style="width:${diag.progressPct.toFixed(1)}%"></div>${nodesHtml}<span class="score-axis-dot" style="left:${diag.progressPct.toFixed(1)}%"></span></div>`;
+}
+function refreshScoreCardLive(){
+const diag=computeScoreDiag();
+updateTopPlanPill();
+const tNum=document.getElementById("stat-score-title-num");
+if(tNum)tNum.textContent=String(diag.target);
+const subEl=document.getElementById("stat-score-sub");
+if(subEl)subEl.textContent=`当前词汇支撑分预估（起点 ${diag.base} → 目标 ${diag.target}）`;
+const axisEl=document.getElementById("stat-score-axis");
+if(axisEl)axisEl.innerHTML=renderScoreAxisHTML(diag);
+const valEl=document.getElementById("stat-score-readout");
+if(valEl)valEl.innerHTML=`${diag.estScore}<small>分</small>`;
+const msgEl=document.getElementById("stat-score-msg");
+if(msgEl){msgEl.textContent=diag.stageMsg;msgEl.style.color=diag.scoreGap>0?"var(--accent)":"var(--ok)"}
+const isPreset=SCORE_PRESETS.some(p=>p[0]===diag.target);
+for(const [sv] of SCORE_PRESETS){
+const pb=document.getElementById("score-preset-"+sv);
+if(pb){pb.classList.toggle("on",diag.target===sv);pb.setAttribute("aria-checked",String(diag.target===sv))}
+}
+const cb=document.getElementById("score-custom-toggle");
+if(cb){
+cb.classList.toggle("on",!isPreset);
+cb.classList.toggle("is-open",isPreset&&scoreCustomOpen);
+cb.setAttribute("aria-expanded",String(scoreCustomOpen));
+}
+const tSl=document.getElementById("stat-target-slider");
+const tIn=document.getElementById("stat-target-input");
+const bSl=document.getElementById("stat-base-slider");
+const bIn=document.getElementById("stat-base-input");
+const bMax=Math.min(BASE_MAX,diag.target-1);
+if(tSl&&document.activeElement!==tSl)tSl.value=String(diag.target);
+if(tIn&&document.activeElement!==tIn)tIn.value=String(diag.target);
+if(bSl){bSl.max=String(bMax);if(document.activeElement!==bSl)bSl.value=String(diag.base)}
+if(bIn){bIn.max=String(bMax);if(document.activeElement!==bIn)bIn.value=String(diag.base)}
+// 同步设置页控件（若当前在设置页）
+const stPresets=document.querySelectorAll("[data-set-preset]");
+for(const el of stPresets){
+const pv=Number(el.getAttribute("data-set-preset"));
+el.classList.toggle("on",diag.target===pv);
+el.setAttribute("aria-checked",String(diag.target===pv));
+}
+const stTSl=document.getElementById("set-target-slider");
+const stTIn=document.getElementById("set-target-input");
+const stBSl=document.getElementById("set-base-slider");
+const stBIn=document.getElementById("set-base-input");
+const stTDsc=document.getElementById("set-target-desc");
+const stBDsc=document.getElementById("set-base-desc");
+if(stTSl&&document.activeElement!==stTSl)stTSl.value=String(diag.target);
+if(stTIn&&document.activeElement!==stTIn)stTIn.value=String(diag.target);
+if(stBSl){stBSl.max=String(bMax);if(document.activeElement!==stBSl)stBSl.value=String(diag.base)}
+if(stBIn){stBIn.max=String(bMax);if(document.activeElement!==stBIn)stBIn.value=String(diag.base)}
+if(stTDsc)stTDsc.textContent=`当前目标 ${diag.target} 分（可设 425-710）· 实时联动诊断战力轴`;
+if(stBDsc)stBDsc.textContent=`当前起点 ${diag.base} 分（可设 200-${bMax}，须低于目标分）`;
+const stBMax=document.getElementById("set-base-max");
+if(stBMax)stBMax.textContent=String(bMax);
+const statBHint=document.getElementById("stat-base-hint");
+if(statBHint)statBHint.textContent=`可自由调节目标分（425-710）与参考起点（200-${bMax}，须低于目标分）`;
+}
+function toggleScoreCustom(){
+scoreCustomOpen=!scoreCustomOpen;
+const panel=document.getElementById("score-custom-panel");
+if(panel)panel.style.display=scoreCustomOpen?"flex":"none";
+const cb=document.getElementById("score-custom-toggle");
+if(cb){
+const isPreset=SCORE_PRESETS.some(p=>p[0]===CFG.targetScore);
+cb.classList.toggle("on",!isPreset);
+cb.classList.toggle("is-open",isPreset&&scoreCustomOpen);
+cb.setAttribute("aria-expanded",String(scoreCustomOpen));
+}
+}
+function setTargetScore(v,opts={}){
+const num=Number(v);
+const nextT=Number.isFinite(num)?Math.min(TARGET_MAX,Math.max(TARGET_MIN,Math.round(num))):DEFAULT_TARGET_SCORE;
+CFG.targetScore=nextT;
+if(typeof CFG.baseScore!=="number"||!Number.isFinite(CFG.baseScore)||CFG.baseScore>=nextT){
+CFG.baseScore=Math.max(BASE_MIN,Math.min(BASE_MAX,nextT-25));
+}
+normalizeScores(CFG);
+if(opts.persist!==false)saveCfgOnly();
+if(opts.toast)showToast(`已设目标分数：${CFG.targetScore} 分`);
+if(opts.inModal){openPlanModal();updateTopPlanPill();return}
+if(opts.live!==false&&(page==="stat"||page==="set")){refreshScoreCardLive();return}
+render();
+}
+function setBaseScore(v,opts={}){
+const num=Number(v);
+const maxB=Math.min(BASE_MAX,CFG.targetScore-1);
+const nextB=Number.isFinite(num)?Math.min(maxB,Math.max(BASE_MIN,Math.round(num))):Math.min(maxB,DEFAULT_BASE_SCORE);
+CFG.baseScore=nextB;
+normalizeScores(CFG);
+if(opts.persist!==false)saveCfgOnly();
+if(opts.toast)showToast(`已设参考起点：${CFG.baseScore} 分`);
+if(opts.inModal){openPlanModal();updateTopPlanPill();return}
+if(opts.live!==false&&(page==="stat"||page==="set")){refreshScoreCardLive();return}
+render();
+}
 function buildPhasePlan(examDateStr){
 const now=new Date(),todayMs=new Date(now.getFullYear(),now.getMonth(),now.getDate()).getTime();
 const examDt=new Date((examDateStr||defaultExamDate())+"T00:00:00");
@@ -935,12 +1153,13 @@ return true;
 // 先重放，再由原有的 safeLoad 和 sanitizeState 处理旧格式。失败时不暴露半写入状态。
 recoveryBlocked=!recoverAttempt();
 const savedCfgRaw=safeLoad("cfg",null);
-var S=recoveryBlocked?{}:safeLoad("srs",{}),H=recoveryBlocked?{}:safeLoad("hist",{}),CFG=Object.assign({daily:20,examDate:defaultExamDate(),auto:false,cloze:true,scenic:true,incBook:true,quizAuto:true,sfx:true,onlineAudio:true,examClamp:false,audioRate:1,dictMask:"all",theme:safeGet("theme","auto")||"auto",wall:(!savedCfgRaw&&hasNativeWall())?"aerith":"none",wallA:.55,uiA:.94},savedCfgRaw||{});
+var S=recoveryBlocked?{}:safeLoad("srs",{}),H=recoveryBlocked?{}:safeLoad("hist",{}),CFG=Object.assign({daily:20,targetScore:DEFAULT_TARGET_SCORE,baseScore:DEFAULT_BASE_SCORE,examDate:defaultExamDate(),auto:false,cloze:true,scenic:true,incBook:true,quizAuto:true,sfx:true,onlineAudio:true,examClamp:false,audioRate:1,dictMask:"all",theme:safeGet("theme","auto")||"auto",wall:(!savedCfgRaw&&hasNativeWall())?"aerith":"none",wallA:.55,uiA:.94},savedCfgRaw||{});
 if(!CFG._v3ui){
 if(CFG.uiA===undefined||CFG.uiA===.66||CFG.uiA===1)CFG.uiA=.94;
 CFG._v3ui=1;
 }
 CFG.daily=Math.min(500,Math.max(1,parseInt(CFG.daily,10)||20));
+normalizeScores(CFG);
 CFG.audioRate=[0.8,1,1.2].includes(Number(CFG.audioRate))?Number(CFG.audioRate):1;
 if(!["all","vowels","consonants","random"].includes(CFG.dictMask))CFG.dictMask="all";
 if("wallImg" in CFG){
@@ -972,6 +1191,7 @@ let drillStats=sanitizeDrillStats(safeLoad("dstat",{ok:0,fuzzy:0,bad:0}));
 
 function sanitizeState(){
 CFG.daily=Math.min(500,Math.max(1,parseInt(CFG.daily,10)||20));
+normalizeScores(CFG);
 CFG.onlineAudio=CFG.onlineAudio!==false;
 CFG.examClamp=!!CFG.examClamp;
 CFG.audioRate=[0.8,1,1.2].includes(Number(CFG.audioRate))?Number(CFG.audioRate):1;
@@ -2206,8 +2426,7 @@ const todayMin=rawTodaySec>0?Math.max(1,Math.round(rawTodaySec/60)):(todayN>0?Ma
 const dueN=curTb.due,freshN=curTb.fresh,mastN=curTb.mast,startedN=curTb.started,tierTotal=curTb.total,richNoteCount=curTb.rich;
 const sp=getSmartPlan(tier);
 
-const topPill=document.getElementById("top-plan-pill");
-if(topPill)topPill.innerHTML=`${ic("target",14)} 距考 <b>${sp.daysLeft}</b> 天 · ${escH(tierName)}`;
+updateTopPlanPill();
 
 const navs=[
 ["home","今日",`<path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1v-9.5z"/>`,0],
@@ -2421,10 +2640,9 @@ const y50=(16+0.5*104).toFixed(1);
 const topWrong=WORD_LIST.filter(x=>isLearned(x.w)&&(S[x.w].wCnt>0||S[x.w].g===0||(S[x.w].d||5)>6.5))
 .sort((a,b)=>((S[b.w].wCnt||0)*3+(S[b.w].d||5))-((S[a.w].wCnt||0)*3+(S[a.w].d||5))).slice(0,10);
 
-const wCap=Math.max(1,byTier.C.total+byTier.B.total+byTier.T.total*0.7+byTier.J.total*0.4);
-const wPts=(byTier.C.started*0.5+byTier.C.mast*0.5)+(byTier.B.started*0.5+byTier.B.mast*0.5)+((byTier.T.started*0.5+byTier.T.mast*0.5)*0.7)+((byTier.J.started*0.5+byTier.J.mast*0.5)*0.4);
-const estScore=Math.min(TARGET_SCORE,Math.round(345+255*Math.min(1,wPts/wCap)));
-const scoreGap=Math.max(0,TARGET_SCORE-estScore);
+const diag=computeScoreDiag(byTier);
+const isPresetTarget=SCORE_PRESETS.some(p=>p[0]===diag.target);
+const baseMaxAllowed=Math.min(BASE_MAX,diag.target-1);
 const phaseData=buildPhasePlan(CFG.examDate);
 
 // 星期对齐的 12 周热力图（周一在首行，周日在末行）
@@ -2450,20 +2668,33 @@ const matTotal=Math.max(1,WORD_LIST.length);
 const matPct=v=>(100*v/matTotal).toFixed(1);
 
 m.innerHTML=`<div class="home-layout"><div class="col">
-<section class="box">
-<div class="sec-title"><span class="row" style="gap:6px">${ic("target",16)}<span>六级 600 分词汇战力诊断</span></span><button type="button" class="pill-action" onclick="openShareModal()">晒成绩单</button></div>
-<div class="rsb" style="flex-wrap:wrap;background:var(--surface);padding:12px 14px;border-radius:14px;margin-bottom:12px;border:1px solid var(--line)">
-<div style="flex:1;min-width:200px">
-<div class="xs">当前词汇支撑分预估（基线 345 → 目标 600）</div>
-<svg viewBox="0 0 360 54" style="width:100%;height:54px;display:block;margin:2px 0 4px">
-<line x1="20" y1="34" x2="340" y2="34" stroke="var(--hairline)" stroke-width="5" stroke-linecap="round"/>
-<line x1="20" y1="34" x2="${(20+320*Math.min(1,Math.max(0,(estScore-345)/255))).toFixed(1)}" y2="34" stroke="var(--brand)" stroke-width="5" stroke-linecap="round"/>
-${[[345,"345"],[480,"480"],[550,"550"],[600,"600"]].map(([sv,lb])=>{const x=(20+320*(sv-345)/255).toFixed(1);return `<circle cx="${x}" cy="34" r="3.5" fill="rgb(var(--surf-rgb))" stroke="var(--sub)"/><text x="${x}" y="18" text-anchor="middle" font-size="11" font-weight="600" fill="var(--sub)">${lb}</text>`}).join("")}
-<circle cx="${(20+320*Math.min(1,Math.max(0,(estScore-345)/255))).toFixed(1)}" cy="34" r="6" fill="var(--brand)" stroke="#fff" stroke-width="2"/>
-</svg>
-<div class="num-xl" style="color:var(--brand);margin-top:2px">${estScore}<small>分</small> ${scoreGap>0?`<span class="xs" style="color:var(--accent);margin-left:6px">距目标还差约 ${scoreGap} 分</span>`:`<span class="xs" style="color:var(--ok);margin-left:6px">已达 600 分词汇线</span>`}</div>
+<section class="box" id="stat-score-card">
+<div class="sec-title"><span class="row" style="gap:6px">${ic("target",16)}<span>六级 <span id="stat-score-title-num">${diag.target}</span> 分词汇战力诊断</span></span><button type="button" class="pill-action" onclick="openShareModal()">晒成绩单</button></div>
+<div class="score-diag-box">
+<div class="score-preset-row" id="score-preset-row" role="radiogroup" aria-label="快捷切换目标分数">`+
+SCORE_PRESETS.map(([sv,sl])=>`<button type="button" id="score-preset-${sv}" class="score-pill ${diag.target===sv?'on':''}" role="radio" aria-checked="${diag.target===sv}" data-target-preset="${sv}" onclick="setTargetScore(${sv})"><span>${sv}</span><small>${sl}</small></button>`).join("")+
+`<button type="button" id="score-custom-toggle" class="score-pill is-custom ${!isPresetTarget?'on':(scoreCustomOpen?'is-open':'')}" aria-expanded="${scoreCustomOpen}" aria-controls="score-custom-panel" onclick="toggleScoreCustom()"><span>自定义</span><small>425-710</small></button>
 </div>
+<div id="score-custom-panel" class="score-custom-panel" style="display:${scoreCustomOpen?'flex':'none'}">
+<div class="score-ctrl-row">
+<label class="score-ctrl-lbl" for="stat-target-input">目标分数</label>
+<input id="stat-target-slider" type="range" min="425" max="710" step="5" value="${diag.target}" oninput="setTargetScore(this.value,{persist:false})" onchange="setTargetScore(this.value)" aria-label="目标分数滑杆">
+<input id="stat-target-input" class="score-num-inp" type="number" min="425" max="710" value="${diag.target}" onchange="setTargetScore(this.value)" aria-label="目标分数输入">
+</div>
+<div class="score-ctrl-row">
+<label class="score-ctrl-lbl" for="stat-base-input">参考起点</label>
+<input id="stat-base-slider" type="range" min="200" max="${baseMaxAllowed}" step="5" value="${diag.base}" oninput="setBaseScore(this.value,{persist:false})" onchange="setBaseScore(this.value)" aria-label="参考起点分滑杆">
+<input id="stat-base-input" class="score-num-inp" type="number" min="200" max="${baseMaxAllowed}" value="${diag.base}" onchange="setBaseScore(this.value)" aria-label="参考起点分输入">
+</div>
+<div class="xs" id="stat-base-hint">可自由调节目标分（425-710）与参考起点（200-${baseMaxAllowed}，须低于目标分）</div>
+</div>
+<div id="stat-score-sub" class="xs">当前词汇支撑分预估（起点 ${diag.base} → 目标 ${diag.target}）</div>
+<div id="stat-score-axis" class="score-axis-wrap" role="img" aria-label="目标分进度里程碑轴">${renderScoreAxisHTML(diag)}</div>
+<div class="score-readout-row">
+<div id="stat-score-readout" class="num-xl" style="color:var(--brand)">${diag.estScore}<small>分</small></div>
 <button type="button" class="btn sm" onclick="${dueN>0?'startReviewOnly()':'startLearnOnly()'}">${dueN>0?`先清 ${dueN} 到期词`:`攻克核心词`}</button>
+</div>
+<div id="stat-score-msg" class="score-stage-msg" style="color:${diag.scoreGap>0?'var(--accent)':'var(--ok)'}">${escH(diag.stageMsg)}</div>
 </div>
 ${renderStat4(todayN,totalLearned,todayMin,actDays)}
 </section>
@@ -2760,12 +2991,37 @@ ${packIsNative()?`<div class="pbar brand" style="margin-top:8px"><i id="pack-bar
 
 <section class="box set-group">
 <h2 class="sec-title"><span>学习目标与 FSRS 调度</span><button type="button" class="pill-action" onclick="openPlanModal()">智能规划</button></h2>
+<div class="set-row" style="display:block">
+<div class="rsb">
+<div><label class="set-lbl" for="set-target-input">目标分数（425-710）</label><div class="set-desc" id="set-target-desc">当前目标 ${CFG.targetScore} 分（可设 425-710）· 实时联动诊断战力轴</div></div>
+<input id="set-target-input" class="score-num-inp" type="number" min="425" max="710" value="${CFG.targetScore}" onchange="setTargetScore(this.value)" aria-label="设置目标分数">
+</div>
+<div class="score-preset-row compact" id="set-score-presets" role="radiogroup" aria-label="目标分数预设">`+
+SCORE_PRESETS.map(([sv,sl])=>`<button type="button" class="score-pill ${CFG.targetScore===sv?'on':''}" role="radio" aria-checked="${CFG.targetScore===sv}" data-set-preset="${sv}" onclick="setTargetScore(${sv})"><span>${sv}</span><small>${sl}</small></button>`).join("")+
+`</div>
+<div class="score-ctrl-row">
+<span class="score-ctrl-lbl is-num">425</span>
+<input id="set-target-slider" type="range" min="425" max="710" step="5" value="${CFG.targetScore}" oninput="setTargetScore(this.value,{persist:false})" onchange="setTargetScore(this.value)" aria-label="目标分数调节滑杆">
+<span class="xs num" style="min-width:28px;text-align:right">710</span>
+</div>
+</div>
+<div class="set-row" style="display:block">
+<div class="rsb">
+<div><label class="set-lbl" for="set-base-input">当前参考分（可选）</label><div class="set-desc" id="set-base-desc">当前起点 ${CFG.baseScore} 分（可设 200-${Math.min(BASE_MAX,CFG.targetScore-1)}，须低于目标分）</div></div>
+<input id="set-base-input" class="score-num-inp" type="number" min="200" max="${Math.min(BASE_MAX,CFG.targetScore-1)}" value="${CFG.baseScore}" onchange="setBaseScore(this.value)" aria-label="设置参考起点分">
+</div>
+<div class="score-ctrl-row" style="margin-top:6px">
+<span class="score-ctrl-lbl is-num">200</span>
+<input id="set-base-slider" type="range" min="200" max="${Math.min(BASE_MAX,CFG.targetScore-1)}" step="5" value="${CFG.baseScore}" oninput="setBaseScore(this.value,{persist:false})" onchange="setBaseScore(this.value)" aria-label="参考起点分调节滑杆">
+<span class="xs num" id="set-base-max" style="min-width:28px;text-align:right">${Math.min(BASE_MAX,CFG.targetScore-1)}</span>
+</div>
+</div>
 <div class="set-row">
 <div><label class="set-lbl" for="inp-exam-date">六级考试日期</label><div class="set-desc">距考试 ${sp.daysLeft} 天 · 自动推算每日最佳词量</div></div>
 <input id="inp-exam-date" type="date" value="${escH(CFG.examDate)}" style="min-height:40px;padding:0 10px;border-radius:10px;border:1px solid var(--line-strong);background:var(--surface)" onchange="setExamDate(this.value,false)">
 </div>
 <div class="set-row">
-<div><label class="set-lbl" for="inp-daily-custom">每日新词计划量</label><div class="set-desc">可设 1–500 词 · 稳妥推荐 ${sp.recSafe} 词/天</div></div>
+<div><label class="set-lbl" for="inp-daily-custom">每日新词计划量</label><div class="set-desc">可设 1-500 词 · 稳妥推荐 ${sp.recSafe} 词/天</div></div>
 <div class="row" style="gap:4px">
 <button type="button" class="btn subtle sm" style="padding:0 10px" onclick="setCustomDaily(CFG.daily-5)">-5</button>
 <input id="inp-daily-custom" type="number" min="1" max="500" value="${CFG.daily}" style="width:66px;min-height:38px;text-align:center;border-radius:10px;border:1px solid var(--line-strong);background:var(--surface);font-weight:700" onchange="setCustomDaily(this.value)">
@@ -4074,7 +4330,11 @@ function openPlanModal(){
 const sp=getSmartPlan(tier);
 const decDate=nextMonthDayDate(12,15),junDate=nextMonthDayDate(6,15);
 R("modal-root",`<div class="modal-mask" role="dialog" aria-modal="true" onclick="closeModal()"><div class="modal-card" style="padding:18px" onclick="event.stopPropagation()">
-<div class="rsb" style="margin-bottom:8px"><h3 style="margin:0;font-size:17px">六级 600 分备考计划</h3><button type="button" class="icon-btn" style="min-width:34px;min-height:34px" onclick="closeModal()" aria-label="关闭">${ic("x",16)}</button></div>
+<div class="rsb" style="margin-bottom:8px"><h3 style="margin:0;font-size:17px">六级 ${CFG.targetScore} 分备考计划</h3><button type="button" class="icon-btn" style="min-width:34px;min-height:34px" onclick="closeModal()" aria-label="关闭">${ic("x",16)}</button></div>
+<div class="xs" style="margin-bottom:4px">目标分数（可在诊断页或偏好设置自由调节 425-710）：</div>
+<div class="score-preset-row compact" role="radiogroup" aria-label="备考计划目标分">`+
+SCORE_PRESETS.map(([sv,sl])=>`<button type="button" class="score-pill ${CFG.targetScore===sv?'on':''}" role="radio" aria-checked="${CFG.targetScore===sv}" onclick="setTargetScore(${sv},{inModal:true})"><span>${sv}</span><small>${sl}</small></button>`).join("")+
+`</div>
 <div class="xs" style="margin-bottom:4px">① 选择主攻词库（本组剩余未学 ${sp.freshN} 词）：</div>
 <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:10px">`+
 TIERS.map(([k,l,desc])=>{const cnt=pool(k).length,rem=pool(k).filter(x=>!isLearned(x.w)).length;return `<button type="button" class="box tc" style="padding:8px;cursor:pointer;border-color:${tier===k?'var(--brand)':'var(--line)'};background:${tier===k?'var(--brand-soft)':'var(--surface)'}" onclick="setTier('${k}');openPlanModal()"><b>六级${l}</b> <small class="xs">${cnt}词</small><div class="xs">剩余 ${rem} · ${desc}</div></button>`}).join("")+
@@ -4100,7 +4360,7 @@ TIERS.map(([k,l,desc])=>{const cnt=pool(k).length,rem=pool(k).filter(x=>!isLearn
 <div class="xs">${escH(sp.altDesc)}</div>
 </button>
 </div>
-<div class="xs" style="margin-bottom:4px">④ 自定义每日新词（1–500 词）：</div>
+<div class="xs" style="margin-bottom:4px">④ 自定义每日新词（1-500 词）：</div>
 <div style="display:grid;grid-template-columns:repeat(6,1fr);gap:5px;margin-bottom:6px">`+
 [10,15,20,30,50,80].map(n=>`<button type="button" class="cf-btn tc" style="min-height:34px;padding:2px 0;font-weight:${CFG.daily===n?'700':'500'};border-color:${CFG.daily===n?'var(--brand)':'var(--line)'};background:${CFG.daily===n?'var(--brand-soft)':'var(--surface)'}" onclick="CFG.daily=${n};saveCfgOnly();openPlanModal()">${n}</button>`).join("")+
 `</div>
@@ -4140,7 +4400,7 @@ navigator.clipboard.writeText(txt).then(onOk).catch(fb);
 }
 function shareReportCopy(){
 const actD=totalActiveDays(),tn=H[today()]||0,tot=WORD_LIST.filter(x=>isLearned(x.w)).length,mast=WORD_LIST.filter(x=>mastered(x.w)).length;
-const shareTxt=`【我的六级600分备考打卡】🌟 累计点亮 ${actD} 天 | 今日练习 ${tn} 词次 | 累计已学 ${tot} 词（FSRS记牢 ${mast} 词）！`;
+const shareTxt=`【我的六级${CFG.targetScore}分备考打卡】🌟 累计点亮 ${actD} 天 | 今日练习 ${tn} 词次 | 累计已学 ${tot} 词（FSRS记牢 ${mast} 词）！`;
 copyText(shareTxt,()=>{closeModal();showToast("🎉 成绩单已复制，快去分享吧")},()=>{showToast("当前环境不支持自动复制，请截屏分享")});
 }
 function openShareModal(){
@@ -4196,7 +4456,7 @@ if(file.size>5*1024*1024){showToast("请选择 5 MB 以内的备份");return}
 try{const raw=await file.text();if(page==="set"&&input.isConnected)importP(raw)}
 catch(_){showToast("读取失败，请检查文件后重试")}
 }
-const CFG_WHITELIST=new Set(["daily","examDate","auto","cloze","scenic","incBook","quizAuto","sfx","onlineAudio","examClamp","audioRate","dictMask","theme","wall","wallA","uiA","_v2ui","_v3ui"]);
+const CFG_WHITELIST=new Set(["daily","targetScore","baseScore","examDate","auto","cloze","scenic","incBook","quizAuto","sfx","onlineAudio","examClamp","audioRate","dictMask","theme","wall","wallA","uiA","_v2ui","_v3ui"]);
 const BAD_KEYS=new Set(["__proto__","constructor","prototype"]);
 function isFiniteIn(v,lo,hi){return typeof v==="number"&&Number.isFinite(v)&&v>=lo&&v<=hi}
 function validateImportPayload(o){
@@ -4262,6 +4522,8 @@ const val=o.cfg[k];
 if(k==="wallImg"&&isSafeWallDataUrl(val)){legacyWallImg=val.trim();continue}
 if(!CFG_WHITELIST.has(k))continue;
 if(k==="daily"){if(isFiniteIn(val,1,500))nextCfg.daily=Math.round(val)}
+else if(k==="targetScore"){if(isFiniteIn(val,TARGET_MIN,TARGET_MAX))nextCfg.targetScore=Math.round(val)}
+else if(k==="baseScore"){if(isFiniteIn(val,BASE_MIN,BASE_MAX))nextCfg.baseScore=Math.round(val)}
 else if(k==="examDate"){if(typeof val==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(val))nextCfg.examDate=val}
 else if(k==="theme"){if(["auto","light","dark"].includes(val))nextCfg.theme=val}
 else if(k==="wall"){if(typeof val==="string"&&WALLS.some(w=>w[0]===val))nextCfg.wall=val}
@@ -4273,6 +4535,7 @@ else if(k==="_v2ui"||k==="_v3ui"){if(isFiniteIn(val,0,10))nextCfg[k]=val}
 else if(typeof val==="boolean"){nextCfg[k]=val}
 }
 }
+normalizeScores(nextCfg);
 const nextTier=(o.tier&&TIERS.some(x=>x[0]===o.tier))?o.tier:null;
 const nextMode=(o.mode&&["smart","card","quiz","type","dict"].includes(o.mode))?o.mode:null;
 let nextDstat=null;
